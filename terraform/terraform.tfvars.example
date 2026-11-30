@@ -44,8 +44,8 @@ app_count = 3
 # Node instance type (8 vCPU, 32 GiB).
 instance_type = "m5.2xlarge"
 
-# Root volume in GB; at least 300 (INSTALL.md Step 5).
-root_volume_size_gb = 300
+# Root volume in GB: 500 recommended, at least 300 (INSTALL.md Step 5).
+root_volume_size_gb = 500
 
 # Data volume in GB; the AMI builds its storage pool on it.
 data_volume_size_gb = 500
@@ -79,3 +79,19 @@ access_method = "eice"
 
 # Jump host instance type (access_method = "ssm" only).
 jump_instance_type = "t3.micro"
+
+
+# ------------------------------------------------------------------------------------------------
+#  OPTIONAL: public access (off: airgapped)
+# ------------------------------------------------------------------------------------------------
+
+# true adds an internet gateway, a public subnet and an internet-facing NLB: VerteX on 443 and
+# node 1's Local UI on 5080, open only to public_access_cidrs. false removes all of it. The nodes
+# keep no public IP and no route to the internet either way.
+public_access = false
+
+# Addresses allowed in when public_access = true, for example ["203.0.113.10/32"].
+public_access_cidrs = []
+
+# The public subnet, for the NLB only: inside vpc_cidr, apart from private_cidr.
+public_cidr = "10.0.250.0/27"
