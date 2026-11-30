@@ -50,27 +50,24 @@ Use one or the other for a deployment: don't run `../deploy.sh` or `../teardown.
    It prints the node IPs, the VIP, the Storage Pool Drive and the next steps
    (`terraform output next_steps` shows them again).
 
-3. **Settings for the helper scripts, once.** Terraform writes the matching `config.env`:
+3. **Settings for the helper scripts, once.** Terraform writes them to the folder where the
+   scripts keep each deployment's settings:
 
    ```
-   terraform output -raw config_env > ../config.env
+   mkdir -p ../deployments
+   terraform output -raw config_env > ../deployments/<name_prefix>.env
    ```
 
-   If `../config.env` already holds another deployment's settings, write to a file of its own
-   instead, and give it to every script with `-c`:
-
-   ```
-   terraform output -raw config_env > ../config-<name_prefix>.env    # then: ./connect.sh -c config-<name_prefix>.env ...
-   ```
+   Give that file to each helper script with `-c`, as below.
 
 4. **From the repository folder:** wait for Local UI, link the nodes, and create the cluster
    (INSTALL.md Steps 6-8):
 
    ```
    cd ..
-   ./connect.sh wait          # one line per node until every Local UI answers (25-30 minutes)
-   ./connect.sh link          # links nodes 2 and 3 to node 1; prints the Storage Pool Drive
-   ./connect.sh localui       # Local UI on node 1: https://localhost:5080
+   ./connect.sh -c deployments/<name_prefix>.env wait       # until every Local UI answers (25-30 minutes)
+   ./connect.sh -c deployments/<name_prefix>.env link       # links nodes 2 and 3 to node 1; prints the Storage Pool Drive
+   ./connect.sh -c deployments/<name_prefix>.env localui    # Local UI on node 1: https://localhost:5080
    ```
 
    In Local UI, create the cluster with the VIP (`nlb_private_ip`), the settings in INSTALL.md
@@ -90,9 +87,9 @@ Use one or the other for a deployment: don't run `../deploy.sh` or `../teardown.
 
    ```
    cd ..
-   ./status.sh --watch        # until 6443, 30003 and 443 are healthy (usually 20-30 minutes)
-   ./connect.sh console       # VerteX at https://localhost:8443/system
-   ./configure.sh             # the system console settings and a tenant, from system.env
+   ./status.sh -c deployments/<name_prefix>.env --watch     # until 6443, 30003 and 443 are healthy (20-30 minutes)
+   ./connect.sh -c deployments/<name_prefix>.env console    # VerteX at https://localhost:8443/system
+   ./configure.sh -c deployments/<name_prefix>.env          # the system console and a tenant, from system.env
    ```
 
 ## Optional: public access
@@ -128,7 +125,8 @@ terraform destroy
 ```
 
 It deletes everything this configuration created, including the nodes' volumes and public
-access. To remove just the NLB, set `create_nlb = false` and apply.
+access. Then delete `../deployments/<name_prefix>.env`. To remove just the NLB, set
+`create_nlb = false` and apply.
 
 ## Notes
 

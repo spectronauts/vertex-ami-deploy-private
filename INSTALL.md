@@ -142,6 +142,11 @@ cp user-data.yaml.example user-data.yaml
   the settings first and names any it can't use.
 - **`user-data.yaml`:** set your Local UI user's password and SSH public key (Step 5).
 
+`./create-aws-infra.sh` and `./deploy.sh` keep a copy of these settings as
+`deployments/<NAME_PREFIX>.env`. `ls deployments/` lists your deployments. To work on one of them
+later, give any script its file with `-c`, as in `./status.sh -c deployments/vxp.env`.
+`./teardown.sh` removes the file along with the deployment.
+
 With Terraform, the same settings go in `terraform/terraform.tfvars`
 ([terraform/README.md](terraform/README.md)).
 
@@ -622,7 +627,8 @@ fails, and include the log when you ask for help.
 ## Teardown
 
 ```
-./teardown.sh
+ls deployments/                                  # your deployments, one settings file each
+./teardown.sh -c deployments/<NAME_PREFIX>.env   # or ./teardown.sh, for the one in config.env
 ```
 
 It deletes everything after you type the `NAME_PREFIX` to confirm, in this order:
@@ -634,4 +640,7 @@ It deletes everything after you type the `NAME_PREFIX` to confirm, in this order
 5. the route table, the subnet and the security groups;
 6. the VPC.
 
-`./teardown.sh --nlb-only` deletes just the NLB. With Terraform, run `terraform destroy` instead.
+Once the VPC is gone, it also removes the deployment's `deployments/<NAME_PREFIX>.env`.
+
+`./teardown.sh --nlb-only` deletes just the NLB. With Terraform, run `terraform destroy` instead,
+then delete `deployments/<name_prefix>.env`.

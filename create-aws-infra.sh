@@ -3,7 +3,8 @@
 # route table has no default route. No internet gateway, no NAT gateway. DNS support and
 # DNS hostnames are on, which the SSM interface endpoints' private DNS needs. (Public access,
 # ./deploy.sh --public, adds its own gateway and subnet; this script accepts those.)
-# Safe to re-run: existing resources (found by Name tag) are reused.
+# Safe to re-run: existing resources (found by Name tag) are reused. Keeps a copy of the settings
+# as deployments/<NAME_PREFIX>.env.
 #
 # Usage: ./create-aws-infra.sh [-c config.env]
 
@@ -81,4 +82,5 @@ log_detail aws ec2 describe-vpcs --vpc-ids "$VPC_ID" --output json --query 'Vpcs
 log_detail aws ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC_ID" --output json \
     --query 'RouteTables[].{Id:RouteTableId,Routes:Routes,Associations:Associations[].SubnetId}'
 
-log "Network ready. Next: ./deploy.sh --no-nlb"
+save_settings
+log "Network ready. Settings saved as $SETTINGS_FILE. Next: ./deploy.sh --no-nlb"

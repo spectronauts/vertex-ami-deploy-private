@@ -2,6 +2,7 @@
 # Remove everything create-aws-infra.sh and deploy.sh built for one NAME_PREFIX: public access
 # (if on), NLB and target groups, instances, the access path (EC2 Instance Connect Endpoint, or
 # SSM endpoints and the jump host's IAM role), route table, subnet, security groups, VPC. Asks first.
+# Then removes the deployment's saved settings (deployments/<NAME_PREFIX>.env), once the VPC is gone.
 #
 # Usage: ./teardown.sh [-c config.env] [--nlb-only]
 #   --nlb-only  delete just the NLB and its listeners; keep target groups and everything else
@@ -131,7 +132,11 @@ if aws iam get-role --role-name "$JUMP_ROLE" >/dev/null 2>&1; then
   aws iam delete-role --role-name "$JUMP_ROLE"
 fi
 
-[[ -n "$VPC_ID" ]] || { rm -f "$OUTPUT_FILE"; log "No VPC found. Teardown complete."; exit 0; }
+[[ -n "$VPC_ID" ]] || {
+  rm -f "$OUTPUT_FILE"
+  [[ ! -f "$SETTINGS_FILE" ]] || warn "Kept $SETTINGS_FILE: no VPC was found in $REGION. Delete it if this deployment is gone."
+  log "No VPC found. Teardown complete."; exit 0
+}
 
 # 5. Route tables, subnet (endpoint interfaces can hold it for a few minutes)
 for rtb in $(aws_q ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC_ID" \
@@ -161,4 +166,10 @@ done
 retry 8 "Deleting VPC $VPC_ID" "VPC $VPC_ID deleted" aws ec2 delete-vpc --vpc-id "$VPC_ID"
 
 rm -f "$OUTPUT_FILE"
+if [[ -f "$SETTINGS_FILE" ]]; then
+  # Only when AWS says the VPC is gone: an error answering is not proof.
+  if ! out=$(aws ec2 describe-vpcs --vpc-ids "$VPC_ID" --query 'Vpcs[0].State' --output text 2>&1) \
+      && [[ "$out" == *InvalidVpcID.NotFound* ]]; then rm -f "$SETTINGS_FILE"; ok "Removed $SETTINGS_FILE"
+  else warn "Kept $SETTINGS_FILE: VPC $VPC_ID is still there. Run ./teardown.sh -c $SETTINGS_FILE again."; fi
+fi
 log "Teardown complete."

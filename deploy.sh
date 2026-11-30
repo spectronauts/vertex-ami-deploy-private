@@ -9,7 +9,8 @@
 #                    DATA_VOLUME_COUNT x DATA_VOLUME_SIZE_GB data volumes, user data)
 #   NLB              internal NLB on NLB_PRIVATE_IP (the VIP) with a TCP listener and target
 #                    group per app port
-# Safe to re-run: existing resources are reused.
+# Safe to re-run: existing resources are reused. Keeps a copy of the settings as
+# deployments/<NAME_PREFIX>.env, for ./teardown.sh -c and the other scripts.
 #
 # Usage: ./deploy.sh [-c config.env] [--preflight-only] [--no-nlb | --public | --airgapped]
 #   --no-nlb     build everything but the NLB and its target groups. Local UI refuses a VIP that
@@ -34,7 +35,7 @@ while [[ $# -gt 0 ]]; do
     --no-nlb) NO_NLB="true"; shift ;;
     --public) PUBLIC_MODE="public"; shift ;;
     --airgapped) PUBLIC_MODE="airgapped"; shift ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -629,6 +630,7 @@ summary() {
   VIP for Cluster Config: $NLB_PRIVATE_IP   (the NLB's private IP)
   Storage Pool Drive:     $DATA_DRIVE  (the data drive; ./connect.sh link confirms it on each node)
   NLB:                    $NLB_DNS
+  Settings:               $SETTINGS_FILE   (./teardown.sh -c $SETTINGS_FILE removes it all)
 
 EOF
 }
@@ -650,11 +652,13 @@ ready_for_next_step() {  # after --no-nlb: wait until Local UI answers on every 
 if [[ -n "$PUBLIC_MODE" ]]; then
   public_preflight
   [[ "$PREFLIGHT_ONLY" == "true" ]] && { log "Preflight passed. Nothing changed."; exit 0; }
+  save_settings
   if [[ "$PUBLIC_MODE" == public ]]; then ensure_public_access; else airgap; fi
   exit 0
 fi
 preflight
 [[ "$PREFLIGHT_ONLY" == "true" ]] && { log "Preflight passed. No resources created."; exit 0; }
+save_settings
 ensure_security_groups
 if [[ "$ACCESS_METHOD" == "eice" ]]; then ensure_eice; else ensure_ssm; fi
 ensure_nodes

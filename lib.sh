@@ -206,6 +206,9 @@ export AWS_DEFAULT_REGION="$REGION"
 export AWS_PAGER=""   # print AWS CLI output to the terminal instead of a pager (less)
 TAG_KEY="vxp:deployment"
 OUTPUT_FILE="outputs-${NAME_PREFIX}.txt"
+# The settings this deployment was built with, kept by create-aws-infra.sh and deploy.sh and
+# removed by teardown.sh once the VPC is gone. Any script takes it with -c.
+SETTINGS_FILE="deployments/${NAME_PREFIX}.env"
 JUMP_ROLE="${NAME_PREFIX}-jump"
 SSM_SERVICES="ssm ssmmessages ec2messages"
 
@@ -700,6 +703,16 @@ save_output() {  # key value: set key=value in this deployment's outputs file
   { if [[ -f "$OUTPUT_FILE" ]]; then grep -v "^$1=" "$OUTPUT_FILE" || true; fi; echo "$1=$2"; } >"$tmp"
   cat "$tmp" >"$OUTPUT_FILE"; rm -f "$tmp"
   logf INFO "$OUTPUT_FILE: $1=$2"
+}
+save_settings() {  # keep a copy of this run's settings file as SETTINGS_FILE (unless it is that file)
+  local tmp="$SETTINGS_FILE.tmp.$$"
+  [[ "$CONFIG_PATH" != "$PWD/$SETTINGS_FILE" ]] || return 0
+  mkdir -p "$(dirname "$SETTINGS_FILE")" && chmod 700 "$(dirname "$SETTINGS_FILE")"
+  if (umask 077; cp "$CONFIG" "$tmp") && mv "$tmp" "$SETTINGS_FILE"; then
+    logf INFO "Saved the settings to $SETTINGS_FILE"
+  else
+    rm -f "$tmp"; warn "Could not save the settings to $SETTINGS_FILE; keep $CONFIG for ./teardown.sh."
+  fi
 }
 
 # --- Ready for the next step: Local UI on every node (about 25-30 minutes after launch) ----------
