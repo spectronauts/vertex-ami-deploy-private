@@ -6,7 +6,8 @@ until node 1 shows every node **Ready**, **Synced** and **Healthy**. Use it afte
 deployed and Local UI answers on each of them, before you create the cluster.
 
 It works however the nodes were deployed, as long as this machine can reach each node's Local
-UI.
+UI. For nodes deployed with this kit, `./connect.sh link` does the same through the kit's own
+access path ([../INSTALL.md](../INSTALL.md), Step 7).
 
 ## Requirements
 
