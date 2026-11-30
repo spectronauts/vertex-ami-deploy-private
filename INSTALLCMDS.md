@@ -2,7 +2,9 @@
 
 The commands from [INSTALL.md](INSTALL.md), in order, with their options. Section numbers match
 INSTALL.md's steps, which explain each one. Run them from this directory. Every script also takes
-`-c <file>` to use a settings file other than `config.env`.
+`-c <file>` to use a settings file other than `config.env`. `create-aws-infra.sh` and `deploy.sh`
+save each deployment's settings as `deployments/<NAME_PREFIX>.env`, so `-c deployments/<NAME_PREFIX>.env`
+reaches any deployment you built.
 
 Building the AWS side with Terraform? Run the commands in [terraform/README.md](terraform/README.md)
 instead of Steps 2-5 and the NLB in Step 8; everything else here is the same.
@@ -232,9 +234,11 @@ minute, create the cluster, then run `./deploy.sh`:
 ## Teardown
 
 ```bash
-./teardown.sh                     # everything, public access included, after you type NAME_PREFIX
+ls deployments/                   # one saved settings file per deployment
+./teardown.sh -c deployments/<NAME_PREFIX>.env    # everything, public access included, after you
+                                                  # type NAME_PREFIX; then removes that file
 ./teardown.sh --nlb-only          # just the NLB and its listeners
                                   # options: -c <file>  --nlb-only
 ```
 
-With Terraform: `terraform destroy` in `terraform/`.
+With Terraform: `terraform destroy` in `terraform/`, then delete `deployments/<name_prefix>.env`.

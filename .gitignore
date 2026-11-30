@@ -10,6 +10,9 @@ kubeconfig-*
 # Written by deploy.sh: this deployment's resource IDs.
 outputs-*.txt
 
+# Each deployment's saved settings, kept by create-aws-infra.sh and deploy.sh.
+deployments/
+
 # Run logs written by the scripts and link-nodes.sh.
 logs/
 link-nodes-*.log

@@ -50,7 +50,7 @@ output "public_access" {
 
 # The same settings as config.env for the helper scripts (../connect.sh, ../status.sh,
 # ../configure.sh), which find this deployment's resources by name and tag:
-#   terraform output -raw config_env > ../config.env
+#   terraform output -raw config_env > ../deployments/<name_prefix>.env
 output "config_env" {
   description = "A config.env for ../connect.sh, ../status.sh and ../configure.sh."
   value       = <<-EOT
@@ -104,9 +104,10 @@ output "next_steps" {
   value = join("\n", concat(
     var.create_nlb ? [] : [
       "Local UI is up on the nodes about 25-30 minutes after launch.",
-      "If you have no ../config.env yet: terraform output -raw config_env > ../config.env",
+      "Save the settings for the helper scripts, once (mkdir -p ../deployments first):",
+      "  terraform output -raw config_env > ../deployments/${var.name_prefix}.env",
     ],
-    ["Next steps, from the repository folder (cd ..):"],
+    ["Next steps, from the repository folder (cd ..), each script with -c deployments/${var.name_prefix}.env:"],
     [for i, step in local.steps : "  ${i + 1}. ${replace(step, "\n", "\n     ")}"],
     var.create_nlb ? ["Teardown: terraform destroy (not ../teardown.sh, which would leave this state behind)."] : [],
   ))

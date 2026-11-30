@@ -59,6 +59,7 @@ them.
 | `config.env.example` | Deployment settings. Copy to `config.env` and set the six values under REQUIRED. |
 | `user-data.yaml.example` | Node user data that creates your Local UI user. Copy to `user-data.yaml`, then set the password and your SSH public key. |
 | `system.env.example` | System console and tenant settings for `configure.sh`. Copy to `system.env`. |
+| `deployments/` | Each deployment's settings, saved by `create-aws-infra.sh` and `deploy.sh` as `<NAME_PREFIX>.env` and removed by `teardown.sh`. Give one to any script with `-c`, for example `./teardown.sh -c deployments/vxp.env`. |
 | `create-aws-infra.sh` | The VPC and its private subnet. Refuses any internet gateway or default route that public access didn't add. |
 | `deploy.sh` | Security groups, the access path and the nodes (`--no-nlb`), then the internal NLB on the VIP. `--public` and `--airgapped` switch public access on and off. |
 | `connect.sh` | Your way in: Local UI, linking the nodes, data drives, the VerteX console, SSH, the Kubernetes API, a kubeconfig. |
@@ -70,8 +71,8 @@ them.
 | `link-nodes/` | The standalone linking script. |
 | `architecture.svg`, `architecture.excalidraw` | The diagram above, and its editable source (open it at excalidraw.com or with the VS Code Excalidraw extension). |
 
-`config.env`, `user-data.yaml`, `system.env`, Terraform's settings and state, kubeconfig files
-and run logs hold passwords or deployment details. They are listed in `.gitignore`; keep them
+`config.env`, `user-data.yaml`, `system.env`, the saved settings in `deployments/`, Terraform's
+settings and state, kubeconfig files and run logs hold passwords or deployment details. They are listed in `.gitignore`; keep them
 private.
 
 ## Logs
