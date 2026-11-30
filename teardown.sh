@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Remove everything create-aws-infra.sh and deploy.sh built for one NAME_PREFIX: NLB and target
-# groups, instances, the access path (EC2 Instance Connect Endpoint, or SSM endpoints and
-# the jump host's IAM role), route table, subnet, security groups, VPC. Asks first.
+# Remove everything create-aws-infra.sh and deploy.sh built for one NAME_PREFIX: public access
+# (if on), NLB and target groups, instances, the access path (EC2 Instance Connect Endpoint, or
+# SSM endpoints and the jump host's IAM role), route table, subnet, security groups, VPC. Asks first.
 #
 # Usage: ./teardown.sh [-c config.env] [--nlb-only]
 #   --nlb-only  delete just the NLB and its listeners; keep target groups and everything else
@@ -21,18 +21,6 @@ cd "$(dirname "$0")"
 source ./lib.sh
 require_aws
 
-RETRY_CMD=(); RETRY_N=0
-retry_once() {  # wait_until check: one more try of RETRY_CMD
-  RETRY_N=$((RETRY_N + 1))
-  if "${RETRY_CMD[@]}" >/dev/null 2>&1; then WAIT_STATE="done on try $RETRY_N"; return 0; fi
-  WAIT_STATE="still in use, try $RETRY_N"   # its network interfaces take a while to release
-  return 1
-}
-retry() {  # tries waiting-text done-text command...: retry every 15 seconds, with a live line
-  local tries=$1 what=$2 done_text=$3; shift 3
-  RETRY_CMD=("$@"); RETRY_N=0
-  wait_until "$what" "$done_text" $((tries * 15)) 15 retry_once || warn "Could not finish: $what. Delete it manually."
-}
 nlb_gone() {  # wait_until check: NLB_ARN deleted (AWS answers LoadBalancerNotFound)
   local out
   if out=$(aws elbv2 describe-load-balancers --load-balancer-arns "$NLB_ARN" --query 'LoadBalancers[0].State.Code' --output text 2>&1); then
@@ -69,6 +57,10 @@ log_detail aws ec2 describe-instances --filters "Name=tag:$TAG_KEY,Values=$NAME_
     'Reservations[].Instances[].{Name:Tags[?Key==`Name`]|[0].Value,Id:InstanceId,State:State.Name,Ip:PrivateIpAddress,Volumes:BlockDeviceMappings[].Ebs.VolumeId}'
 log_detail aws elbv2 describe-load-balancers --names "${NAME_PREFIX}-nlb" --output json \
     --query 'LoadBalancers[].{Arn:LoadBalancerArn,State:State.Code,Dns:DNSName}'
+log_detail aws elbv2 describe-load-balancers --names "${NAME_PREFIX}-public-nlb" --output json \
+    --query 'LoadBalancers[].{Arn:LoadBalancerArn,State:State.Code,Dns:DNSName}'
+log_detail aws ec2 describe-internet-gateways --filters "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" --output json \
+    --query 'InternetGateways[].{Id:InternetGatewayId,Attached:Attachments[].VpcId}'
 log_detail aws ec2 describe-instance-connect-endpoints --filters "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" --output json \
     --query 'InstanceConnectEndpoints[].{Id:InstanceConnectEndpointId,State:State}'
 if [[ -n "$VPC_ID" ]]; then
@@ -79,13 +71,17 @@ if [[ -n "$VPC_ID" ]]; then
   log_detail aws ec2 describe-network-interfaces --filters "Name=vpc-id,Values=$VPC_ID" --output json \
       --query 'NetworkInterfaces[].{Id:NetworkInterfaceId,Type:InterfaceType,Status:Status,Ip:PrivateIpAddress,Description:Description}'
 fi
-echo "This permanently deletes the '$NAME_PREFIX' deployment in $REGION: the NLB, all instances"
-echo "and their volumes, the access path, and the VPC ${VPC_ID:-<not found>} with everything in it."
+echo "This permanently deletes the '$NAME_PREFIX' deployment in $REGION: public access if it is on,"
+echo "the NLB, all instances and their volumes, the access path, and the VPC ${VPC_ID:-<not found>}"
+echo "with everything in it."
 read -r -p "Type the NAME_PREFIX ($NAME_PREFIX) to continue: " answer
 logf INFO "Confirmation typed: '$answer'"
 [[ "$answer" == "$NAME_PREFIX" ]] || { echo "Cancelled."; logf INFO "Cancelled"; exit 1; }
 
-# 1. NLB and target groups
+# 1. Public access (./deploy.sh --public), if it is on: its NLB, subnet and internet gateway
+remove_public_access
+
+# 2. NLB and target groups
 NLB_ARN=$(nlb_arn)
 if [[ -n "$NLB_ARN" ]]; then
   log "Deleting NLB ${NAME_PREFIX}-nlb"
@@ -97,7 +93,7 @@ for port in $APP_PORTS; do
   [[ -z "$tg" ]] || { log "Deleting target group ${NAME_PREFIX}-tg-$port"; aws elbv2 delete-target-group --target-group-arn "$tg"; }
 done
 
-# 2. Instances (nodes and any jump host)
+# 3. Instances (nodes and any jump host)
 # shellcheck disable=SC2207
 IDS=($(aws_q ec2 describe-instances --filters "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" \
     "Name=instance-state-name,Values=pending,running,stopping,stopped" --query 'Reservations[].Instances[].InstanceId'))
@@ -108,7 +104,7 @@ if [[ ${#IDS[@]} -gt 0 ]]; then
     || warn "Not every instance has terminated yet (${WAIT_STATE}); the next steps retry while they finish."
 fi
 
-# 3. Access path: EC2 Instance Connect Endpoint, SSM interface endpoints, jump host role
+# 4. Access path: EC2 Instance Connect Endpoint, SSM interface endpoints, jump host role
 for eice in $(aws_q ec2 describe-instance-connect-endpoints --filters "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" \
     --query "InstanceConnectEndpoints[?State!='delete-complete'].InstanceConnectEndpointId"); do
   log "Deleting EC2 Instance Connect Endpoint $eice"
@@ -137,7 +133,7 @@ fi
 
 [[ -n "$VPC_ID" ]] || { rm -f "$OUTPUT_FILE"; log "No VPC found. Teardown complete."; exit 0; }
 
-# 4. Route tables, subnet (endpoint interfaces can hold it for a few minutes)
+# 5. Route tables, subnet (endpoint interfaces can hold it for a few minutes)
 for rtb in $(aws_q ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC_ID" \
     --query 'RouteTables[?!(Associations[?Main])].RouteTableId'); do
   for assoc in $(aws_q ec2 describe-route-tables --route-table-ids "$rtb" --query 'RouteTables[0].Associations[].RouteTableAssociationId'); do
@@ -150,7 +146,7 @@ for sn in $(aws_q ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC_ID" --
   retry 40 "Deleting subnet $sn" "Subnet $sn deleted" aws ec2 delete-subnet --subnet-id "$sn"
 done
 
-# 5. Security groups (they reference each other, so empty them first), then the VPC
+# 6. Security groups (they reference each other, so empty them first), then the VPC
 SGS=$(aws_q ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC_ID" --query "SecurityGroups[?GroupName!='default'].GroupId")
 for sg in $SGS; do
   for dir in ingress egress; do

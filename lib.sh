@@ -1,4 +1,4 @@
-# Shared helpers for the ami-deploy-private scripts. Sourced, not run.
+# Shared helpers for the VerteX appliance deployment scripts. Sourced, not run.
 # shellcheck shell=bash
 
 CONFIG="${CONFIG:-config.env}"
@@ -125,7 +125,8 @@ _log_header() {  # what ran, where, with which settings and tools
     done)"
   log_text cfg "$(for v in NAME_PREFIX REGION AZ VPC_CIDR PRIVATE_CIDR AMI_ID KEY_NAME INSTANCE_TYPE APP_COUNT APP_PORTS \
       ROOT_VOLUME_SIZE_GB DATA_VOLUME_COUNT DATA_VOLUME_SIZE_GB USER_DATA_FILE NODE_TO_NODE PRESERVE_CLIENT_IP \
-      NLB_PRIVATE_IP ACCESS_METHOD JUMP_INSTANCE_TYPE JUMP_AMI_SSM_PARAM SSH_USER SSH_KEY_FILE LOCALUI_USER; do
+      NLB_PRIVATE_IP ACCESS_METHOD JUMP_INSTANCE_TYPE JUMP_AMI_SSM_PARAM SSH_USER SSH_KEY_FILE LOCALUI_USER \
+      PUBLIC_CIDR PUBLIC_ACCESS_CIDRS; do
       printf '%-20s %s\n' "$v" "${!v:-}"; done
       printf '%-20s %s\n' LOCALUI_PASSWORD "$([[ -n "${LOCALUI_PASSWORD:-}" ]] && echo '(set)' || echo '(not set)')")"
 }
@@ -186,11 +187,11 @@ source "$CONFIG"
 
 : "${NAME_PREFIX:=vxp}" "${AZ:=}" "${VPC_CIDR:=10.0.0.0/16}" "${PRIVATE_CIDR:=10.0.11.0/24}"
 : "${APP_PORTS:=443 6443 30003 5080}" "${APP_COUNT:=3}"
-: "${INSTANCE_TYPE:=m5.2xlarge}" "${ROOT_VOLUME_SIZE_GB:=300}"
+: "${INSTANCE_TYPE:=m5.2xlarge}" "${ROOT_VOLUME_SIZE_GB:=500}"
 : "${DATA_VOLUME_COUNT:=1}" "${DATA_VOLUME_SIZE_GB:=500}"
 : "${USER_DATA_FILE:=user-data.yaml}" "${NODE_TO_NODE:=true}" "${PRESERVE_CLIENT_IP:=false}" "${NLB_PRIVATE_IP:=}"
 : "${ACCESS_METHOD:=eice}" "${JUMP_INSTANCE_TYPE:=t3.micro}" "${SSH_USER:=kairos}" "${SSH_KEY_FILE:=}"
-: "${LOCALUI_USER:=}" "${AMI_ID:=}" "${KEY_NAME:=}"
+: "${LOCALUI_USER:=}" "${AMI_ID:=}" "${KEY_NAME:=}" "${PUBLIC_CIDR:=10.0.250.0/27}" "${PUBLIC_ACCESS_CIDRS:=}"
 # A leading ~ inside quotes ("~/keys/x.pem") isn't expanded by the shell; expand it here.
 SSH_KEY_FILE="${SSH_KEY_FILE/#\~/$HOME}"
 USER_DATA_FILE="${USER_DATA_FILE/#\~/$HOME}"
@@ -218,7 +219,7 @@ none_to_empty() { [[ "$1" == "None" ]] && echo "" || echo "$1"; }
 KNOWN_SETTINGS=" REGION NAME_PREFIX AMI_ID KEY_NAME SSH_KEY_FILE NLB_PRIVATE_IP ACCESS_METHOD APP_COUNT
   INSTANCE_TYPE ROOT_VOLUME_SIZE_GB DATA_VOLUME_SIZE_GB DATA_VOLUME_COUNT USER_DATA_FILE AZ VPC_CIDR
   PRIVATE_CIDR LOCALUI_USER LOCALUI_PASSWORD SSH_USER JUMP_INSTANCE_TYPE JUMP_AMI_SSM_PARAM LOG_DIR
-  APP_PORTS NODE_TO_NODE PRESERVE_CLIENT_IP "
+  APP_PORTS NODE_TO_NODE PRESERVE_CLIENT_IP PUBLIC_CIDR PUBLIC_ACCESS_CIDRS "
 ip_to_int() {  # dotted IPv4 -> integer, or fail if malformed
   local IFS=. o n=0
   [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
@@ -236,6 +237,12 @@ cidr_ok() {  # cidr -> 0 if it is a network address with a /16 to /28 prefix (wh
   [[ "$1" =~ ^[0-9.]+/[0-9]{1,2}$ ]] || return 1
   net=$(ip_to_int "${1%/*}") || return 1; bits=$((10#${1#*/}))
   [[ $bits -ge 16 && $bits -le 28 && $((net % (1 << (32 - bits)))) -eq 0 ]]
+}
+ipv4_cidr_ok() {  # cidr -> 0 if it is a network address with any prefix (203.0.113.10/32, 0.0.0.0/0)
+  local net bits
+  [[ "$1" =~ ^[0-9.]+/[0-9]{1,2}$ ]] || return 1
+  net=$(ip_to_int "${1%/*}") || return 1; bits=$((10#${1#*/}))
+  [[ $bits -le 32 && $((net % (1 << (32 - bits)))) -eq 0 ]]
 }
 cidr_within() {  # inner outer -> 0 if inner lies inside outer
   local i o ib ob
@@ -272,6 +279,10 @@ check_config() {  # sets CONFIG_PROBLEMS
   if [[ "$NODE_TO_NODE" != true && "$NODE_TO_NODE" != false ]]; then bad+=("NODE_TO_NODE '$NODE_TO_NODE': use true."); fi
   if [[ "$PRESERVE_CLIENT_IP" != true && "$PRESERVE_CLIENT_IP" != false ]]; then bad+=("PRESERVE_CLIENT_IP '$PRESERVE_CLIENT_IP': use false."); fi
   if [[ -z "$SSH_USER" ]]; then bad+=("SSH_USER is empty; use kairos."); fi
+  if ! cidr_ok "$PUBLIC_CIDR"; then bad+=("PUBLIC_CIDR '$PUBLIC_CIDR': a network address with a /16 to /28 prefix (10.0.250.0/27)."); fi
+  for p in $PUBLIC_ACCESS_CIDRS; do
+    if ! ipv4_cidr_ok "$p"; then bad+=("PUBLIC_ACCESS_CIDRS has '$p', which is not an IPv4 network (203.0.113.10/32)."); fi
+  done
   # Allowed, but each breaks the install or the tools:
   for p in 443 6443 30003; do
     if [[ " $APP_PORTS " != *" $p "* ]]; then warn "APP_PORTS leaves out $p, which the cluster needs behind the VIP."; fi
@@ -280,6 +291,8 @@ check_config() {  # sets CONFIG_PROBLEMS
   if [[ "$PRESERVE_CLIENT_IP" == true ]]; then warn "PRESERVE_CLIENT_IP=true: a node can't reach its own API through the VIP."; fi
   if [[ "$APP_COUNT" =~ ^[0-9]+$ && $((APP_COUNT % 2)) -eq 0 ]]; then warn "APP_COUNT=$APP_COUNT: use an odd number (3) so etcd keeps a majority."; fi
   if [[ -n "$SSH_KEY_FILE" && ! -f "$SSH_KEY_FILE" ]]; then warn "SSH_KEY_FILE $SSH_KEY_FILE doesn't exist."; fi
+  if [[ " $PUBLIC_ACCESS_CIDRS " == *" 0.0.0.0/0 "* ]]; then
+    warn "PUBLIC_ACCESS_CIDRS has 0.0.0.0/0: with public access on, anyone on the internet reaches the VerteX and Local UI sign-in pages."; fi
   for p in ${bad[@]+"${bad[@]}"}; do warn "$p"; done
   CONFIG_PROBLEMS=${#bad[@]}
   logf INFO "Settings check: $CONFIG_PROBLEMS problem(s)"
@@ -454,6 +467,126 @@ node_ips() {  # node private IPs in node-1..N order
   aws_q ec2 describe-instances --filters "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" "Name=tag:Name,Values=${NAME_PREFIX}-node-*" \
       "Name=instance-state-name,Values=pending,running" \
       --query 'sort_by(Reservations[].Instances[], &join(`,`, Tags[?Key==`Name`].Value))[].PrivateIpAddress' | tr '\t' ' '
+}
+
+# --- Public access (./deploy.sh --public): an internet-facing NLB in a public subnet of its own ---
+# VerteX on every node; Local UI on node 1 only: each node has its own Local UI and sign-in, and a
+# browser shares cookies across ports on one host name.
+PUBLIC_PORTS="443 5080"
+igw_id()         { none_to_empty "$(aws_q ec2 describe-internet-gateways --filters "Name=tag:Name,Values=${NAME_PREFIX}-igw" "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" --query 'InternetGateways[0].InternetGatewayId')"; }
+public_rtb_id()  { none_to_empty "$(aws_q ec2 describe-route-tables --filters "Name=tag:Name,Values=${NAME_PREFIX}-public-rtb" "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" --query 'RouteTables[0].RouteTableId')"; }
+public_nlb_arn() { none_to_empty "$(aws_q elbv2 describe-load-balancers --names "${NAME_PREFIX}-public-nlb" --query 'LoadBalancers[0].LoadBalancerArn')"; }
+public_tg_arn()  { none_to_empty "$(aws_q elbv2 describe-target-groups --names "${NAME_PREFIX}-public-$1" --query 'TargetGroups[0].TargetGroupArn')"; }
+public_ip() {  # public-nlb-arn -> its public IP
+  none_to_empty "$(aws_q ec2 describe-network-interfaces --filters "Name=description,Values=ELB ${1#*:loadbalancer/}" \
+      --query 'NetworkInterfaces[0].Association.PublicIp')"
+}
+public_allowed() {  # the addresses the public security group lets in, space-separated
+  none_to_empty "$(aws_q ec2 describe-security-group-rules --filters "Name=group-id,Values=$(sg_id public)" \
+      --query 'SecurityGroupRules[?!IsEgress].CidrIpv4' | tr '\t' '\n' | sort -u | paste -sd' ' -)"
+}
+public_urls() {  # public-ip dns-name ports: where VerteX and Local UI answer through the public NLB
+  # VerteX by IP address: it reads a host name's first label as a tenant name, so tenant sign-in
+  # through the NLB's DNS name fails. Local UI by DNS name, so its sign-in stays apart from VerteX's.
+  if [[ " $3 " == *" 443 "* ]]; then printf '  VerteX            https://%s/system (system console), https://%s/ (tenants)\n' "$1" "$1"; fi
+  if [[ " $3 " == *" 5080 "* ]]; then printf '  Local UI node 1   https://%s:5080\n' "$2"; fi
+}
+
+check_no_internet() {  # vpc-id: stop on any way to the internet but public access's own; sets PUBLIC_ON
+  # Public access adds an internet gateway, and a default route in a route table only its subnet
+  # uses. Anything else breaks the premise: nothing in the VPC reaches the internet.
+  local vpc=$1 igw rtb mine_igw mine_rtb mine_sn
+  mine_igw=$(igw_id); mine_rtb=$(public_rtb_id); mine_sn=$(subnet_id public)
+  PUBLIC_ON=false
+  for igw in $(aws_q ec2 describe-internet-gateways --filters "Name=attachment.vpc-id,Values=$vpc" \
+      --query 'InternetGateways[].InternetGatewayId'); do
+    [[ -n "$mine_igw" && "$igw" == "$mine_igw" ]] \
+      || die "$vpc has internet gateway $igw; this deployment allows none but public access's own (./deploy.sh --public)."
+    PUBLIC_ON=true
+  done
+  for rtb in $(aws_q ec2 describe-route-tables --filters "Name=vpc-id,Values=$vpc" \
+      --query "RouteTables[?Routes[?DestinationCidrBlock=='0.0.0.0/0']].RouteTableId"); do
+    [[ -n "$mine_rtb" && "$rtb" == "$mine_rtb" ]] \
+      || die "Route table $rtb in $vpc has a default route; this deployment allows none but public access's own."
+    [[ "$(aws_q ec2 describe-route-tables --route-table-ids "$rtb" \
+        --query "length(RouteTables[0].Associations[?Main || SubnetId!='$mine_sn'])")" == 0 ]] \
+      || die "Route table $rtb gives its default route to more than ${NAME_PREFIX}-public; only that subnet may use it."
+  done
+  logf INFO "Ways to the internet in $vpc: $([[ "$PUBLIC_ON" == true ]] && echo "public access only" || echo none)"
+}
+
+RETRY_CMD=(); RETRY_N=0
+retry_once() {  # wait_until check: one more try of RETRY_CMD
+  RETRY_N=$((RETRY_N + 1))
+  if "${RETRY_CMD[@]}" >/dev/null 2>&1; then WAIT_STATE="done on try $RETRY_N"; return 0; fi
+  WAIT_STATE="still in use, try $RETRY_N"   # its network interfaces take a while to release
+  return 1
+}
+retry() {  # tries waiting-text done-text command...: retry every 15 seconds, with a live line
+  local tries=$1 what=$2 done_text=$3; shift 3
+  RETRY_CMD=("$@"); RETRY_N=0
+  wait_until "$what" "$done_text" $((tries * 15)) 15 retry_once || warn "Could not finish: $what. Delete it manually."
+}
+
+public_nlb_gone() {  # wait_until check: the public NLB deleted
+  WAIT_STATE=$(none_to_empty "$(aws_q elbv2 describe-load-balancers --names "${NAME_PREFIX}-public-nlb" --query 'LoadBalancers[0].State.Code')")
+  if [[ -z "$WAIT_STATE" ]]; then WAIT_STATE=deleted; return 0; fi
+  WAIT_STATE="still $WAIT_STATE"; return 1
+}
+public_enis_gone() {  # wait_until check: no network interfaces left in PUBLIC_SUBNET
+  local n
+  n=$(aws_q ec2 describe-network-interfaces --filters "Name=subnet-id,Values=$PUBLIC_SUBNET" --query 'length(NetworkInterfaces)') || n="?"
+  WAIT_STATE="$n left"
+  [[ "$n" == 0 ]]
+}
+remove_public_access() {  # delete what ./deploy.sh --public built: the NLB first, the gateway last
+  local arn port tg sg rtb a vpc igw
+  arn=$(public_nlb_arn)
+  if [[ -n "$arn" ]]; then
+    log "Deleting public NLB ${NAME_PREFIX}-public-nlb"
+    aws elbv2 delete-load-balancer --load-balancer-arn "$arn"
+    wait_until "Deleting ${NAME_PREFIX}-public-nlb" "${NAME_PREFIX}-public-nlb deleted" 600 5 public_nlb_gone \
+      || warn "${NAME_PREFIX}-public-nlb is still being deleted; the next steps retry while it finishes."
+  fi
+  for port in $PUBLIC_PORTS; do
+    tg=$(public_tg_arn "$port")
+    if [[ -n "$tg" ]]; then
+      retry 8 "Deleting target group ${NAME_PREFIX}-public-$port" "Target group ${NAME_PREFIX}-public-$port deleted" \
+        aws elbv2 delete-target-group --target-group-arn "$tg"
+    fi
+  done
+  PUBLIC_SUBNET=$(subnet_id public)
+  if [[ -n "$PUBLIC_SUBNET" ]]; then
+    # The NLB's network interfaces stay a few minutes after it is deleted; they hold the subnet,
+    # the security group, and (by their public IP) the gateway.
+    wait_until "Releasing the public NLB's network interfaces" "Public NLB's network interfaces released" 900 10 public_enis_gone \
+      || warn "The public NLB's network interfaces are still in ${NAME_PREFIX}-public; the next steps retry while they go."
+  fi
+  sg=$(sg_id public)
+  if [[ -n "$sg" ]]; then
+    retry 12 "Deleting security group ${NAME_PREFIX}-public-sg" "Security group ${NAME_PREFIX}-public-sg deleted" \
+      aws ec2 delete-security-group --group-id "$sg"
+  fi
+  rtb=$(public_rtb_id)
+  if [[ -n "$rtb" ]]; then
+    for a in $(aws_q ec2 describe-route-tables --route-table-ids "$rtb" --query 'RouteTables[0].Associations[].RouteTableAssociationId'); do
+      aws ec2 disassociate-route-table --association-id "$a" >/dev/null 2>&1 || true
+    done
+    if aws ec2 delete-route-table --route-table-id "$rtb"; then ok "Route table ${NAME_PREFIX}-public-rtb deleted"
+    else warn "Could not delete route table ${NAME_PREFIX}-public-rtb ($rtb); see the log."; fi
+  fi
+  if [[ -n "$PUBLIC_SUBNET" ]]; then
+    retry 20 "Deleting subnet ${NAME_PREFIX}-public" "Subnet ${NAME_PREFIX}-public deleted" aws ec2 delete-subnet --subnet-id "$PUBLIC_SUBNET"
+  fi
+  igw=$(igw_id)
+  if [[ -n "$igw" ]]; then
+    for vpc in $(aws_q ec2 describe-internet-gateways --internet-gateway-ids "$igw" --query 'InternetGateways[0].Attachments[].VpcId'); do
+      retry 12 "Detaching internet gateway ${NAME_PREFIX}-igw" "Internet gateway ${NAME_PREFIX}-igw detached" \
+        aws ec2 detach-internet-gateway --internet-gateway-id "$igw" --vpc-id "$vpc"
+    done
+    retry 4 "Deleting internet gateway ${NAME_PREFIX}-igw" "Internet gateway ${NAME_PREFIX}-igw deleted" \
+      aws ec2 delete-internet-gateway --internet-gateway-id "$igw"
+  fi
 }
 
 # --- Reaching the nodes: ssh through the EC2 Instance Connect Endpoint, or SSM port forwards ---

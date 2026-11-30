@@ -11,24 +11,34 @@
 #                    group per app port
 # Safe to re-run: existing resources are reused.
 #
-# Usage: ./deploy.sh [-c config.env] [--preflight-only] [--no-nlb]
-#   --no-nlb  build everything but the NLB and its target groups. Local UI refuses a VIP that
-#             a device already owns: run --no-nlb, enter NLB_PRIVATE_IP as the VIP, click
-#             Deploy Cluster, then run ./deploy.sh to create the NLB on that IP.
+# Usage: ./deploy.sh [-c config.env] [--preflight-only] [--no-nlb | --public | --airgapped]
+#   --no-nlb     build everything but the NLB and its target groups. Local UI refuses a VIP that
+#                a device already owns: run --no-nlb, enter NLB_PRIVATE_IP as the VIP, click
+#                Deploy Cluster, then run ./deploy.sh to create the NLB on that IP.
+#   --public     public access, any time after --no-nlb: an internet gateway, a public subnet
+#                (PUBLIC_CIDR) and an internet-facing NLB with VerteX on 443 (every node) and
+#                node 1's Local UI on 5080, open only to PUBLIC_ACCESS_CIDRS (empty: this
+#                machine's public IP). Run it again after changing PUBLIC_ACCESS_CIDRS. The nodes
+#                keep no public IP and no route to the internet.
+#   --airgapped  remove public access: no internet gateway and no default route again
 
 set -euo pipefail
 SCRIPT_ARGS=("$@")
 PREFLIGHT_ONLY="false"
 NO_NLB="false"
+PUBLIC_MODE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -c) CONFIG="$2"; shift 2 ;;
     --preflight-only) PREFLIGHT_ONLY="true"; shift ;;
     --no-nlb) NO_NLB="true"; shift ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    --public) PUBLIC_MODE="public"; shift ;;
+    --airgapped) PUBLIC_MODE="airgapped"; shift ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+if [[ -n "$PUBLIC_MODE" && "$NO_NLB" == "true" ]]; then echo "Use one of --no-nlb, --public, --airgapped." >&2; exit 2; fi
 cd "$(dirname "$0")"
 # shellcheck source=lib.sh
 source ./lib.sh
@@ -94,12 +104,12 @@ preflight() {
   [[ -n "$VPC_ID" && -n "$PRIVATE_ID" ]] \
     || die "Network not found. Run ./create-aws-infra.sh first."
   AZ=$(aws_q ec2 describe-subnets --subnet-ids "$PRIVATE_ID" --query 'Subnets[0].AvailabilityZone')
-  [[ "$(aws_q ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC_ID" \
-      --query "RouteTables[].Routes[?DestinationCidrBlock=='0.0.0.0/0'][] | length(@)")" == "0" ]] \
-    || die "A route table in $VPC_ID has a default route; this deployment allows none."
-  [[ -z "$(none_to_empty "$(aws_q ec2 describe-internet-gateways --filters "Name=attachment.vpc-id,Values=$VPC_ID" \
-      --query 'InternetGateways[0].InternetGatewayId')")" ]] || die "$VPC_ID has an internet gateway; this deployment allows none."
-  ok "VPC $VPC_ID, private subnet $PRIVATE_ID in $AZ; no internet gateway, no default route"
+  check_no_internet "$VPC_ID"
+  if [[ "$PUBLIC_ON" == true ]]; then
+    ok "VPC $VPC_ID, private subnet $PRIVATE_ID in $AZ; public access on (./deploy.sh --airgapped removes it)"
+  else
+    ok "VPC $VPC_ID, private subnet $PRIVATE_ID in $AZ; no internet gateway, no default route"
+  fi
   log_detail aws ec2 describe-subnets --subnet-ids "$PRIVATE_ID" --output json \
       --query 'Subnets[0].{Cidr:CidrBlock,Az:AvailabilityZone,FreeIPs:AvailableIpAddressCount,PublicIpOnLaunch:MapPublicIpOnLaunch}'
   log_detail aws ec2 describe-instances --filters "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" --output json --query \
@@ -398,6 +408,200 @@ wait_nlb_active() {  # one live line (state and elapsed time) until NLB_ARN is a
 }
 
 # ---------------------------------------------------------------------------
+public_preflight() {  # --public and --airgapped: the settings, AWS and the network (not the AMI or user data)
+  log "Preflight checks"
+  [[ $CONFIG_PROBLEMS -eq 0 ]] || die "Fix the settings above in $CONFIG, then re-run."
+  ok "Settings in $CONFIG"
+  logf INFO "Mode: $PUBLIC_MODE, preflight-only=$PREFLIGHT_ONLY"
+  require_aws
+  ok "Authenticated as $CALLER_ARN ($OS $ARCH)"
+  VPC_ID=$(vpc_id); PRIVATE_ID=$(subnet_id private)
+  [[ -n "$VPC_ID" && -n "$PRIVATE_ID" ]] || die "Network not found. Run ./create-aws-infra.sh first."
+  AZ=$(aws_q ec2 describe-subnets --subnet-ids "$PRIVATE_ID" --query 'Subnets[0].AvailabilityZone')
+  check_no_internet "$VPC_ID"
+  ok "VPC $VPC_ID, private subnet $PRIVATE_ID in $AZ; public access $([[ "$PUBLIC_ON" == true ]] && echo on || echo off)"
+  [[ "$PUBLIC_MODE" == public ]] || return 0
+
+  local vpc_cidr c p ip public_sn
+  vpc_cidr=$(aws_q ec2 describe-vpcs --vpc-ids "$VPC_ID" --query 'Vpcs[0].CidrBlock')
+  cidr_within "$PUBLIC_CIDR" "$vpc_cidr" || die "PUBLIC_CIDR $PUBLIC_CIDR is not inside the VPC's range $vpc_cidr."
+  public_sn=$(subnet_id public)
+  for c in $(aws_q ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC_ID" --query "Subnets[?SubnetId!='$public_sn'].CidrBlock"); do
+    if cidr_within "$PUBLIC_CIDR" "$c" || cidr_within "$c" "$PUBLIC_CIDR"; then
+      die "PUBLIC_CIDR $PUBLIC_CIDR overlaps subnet $c in $VPC_ID; set PUBLIC_CIDR to a free range."
+    fi
+  done
+  ok "Public subnet range $PUBLIC_CIDR"
+
+  # shellcheck disable=SC2207
+  IDS=($(node_ids))
+  [[ ${#IDS[@]} -gt 0 ]] || die "No nodes yet. Run ./deploy.sh --no-nlb first."
+  NLB_SG=$(sg_id nlb)
+  [[ -n "$NLB_SG" ]] || die "${NAME_PREFIX}-nlb-sg not found. Run ./deploy.sh --no-nlb first."
+  PORTS=""
+  for p in $PUBLIC_PORTS; do   # the nodes accept APP_PORTS from the NLB group, which the public NLB joins
+    if [[ " $APP_PORTS " == *" $p "* ]]; then PORTS+="$p "; else warn "APP_PORTS leaves out $p, so public access can't forward it."; fi
+  done
+  PORTS=$(echo $PORTS)
+  [[ -n "$PORTS" ]] || die "APP_PORTS has none of $PUBLIC_PORTS."
+  ok "${#IDS[@]} node(s); ports $PORTS"
+
+  if [[ -n "$PUBLIC_ACCESS_CIDRS" ]]; then
+    ALLOWED=$(echo $PUBLIC_ACCESS_CIDRS)
+    ok "Allowed in: $ALLOWED"
+  else
+    require_tools curl
+    ip=$(curl -fsS -m 10 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]' || true)
+    ip_to_int "$ip" >/dev/null || die "Could not look up this machine's public IP; set PUBLIC_ACCESS_CIDRS in $CONFIG."
+    ALLOWED="$ip/32"
+    ok "Allowed in: $ALLOWED (this machine's public IP; PUBLIC_ACCESS_CIDRS is empty)"
+  fi
+}
+
+public_nlb_active() {  # wait_until check: the public NLB's state
+  WAIT_STATE=$(none_to_empty "$(aws_q elbv2 describe-load-balancers --load-balancer-arns "$PUBLIC_NLB_ARN" --query 'LoadBalancers[0].State.Code')")
+  case "$WAIT_STATE" in active|active_impaired) return 0 ;; failed) return 2 ;; esac
+  return 1
+}
+public_healthy() {  # wait_until check: every target healthy on the WAIT_PORTS target groups
+  local port s h=0 t=0
+  for port in $WAIT_PORTS; do
+    for s in $(aws_q elbv2 describe-target-health --target-group-arn "$(public_tg_arn "$port")" \
+        --query 'TargetHealthDescriptions[].TargetHealth.State'); do
+      t=$((t + 1)); if [[ "$s" == healthy ]]; then h=$((h + 1)); fi
+    done
+  done
+  WAIT_STATE="$h of $t healthy"
+  [[ $t -gt 0 && $h -eq $t ]]
+}
+
+ensure_public_access() {
+  log "Public access: ports $PORTS from $ALLOWED"
+  local igw sn rtb sg port tg targets stale t id c p ip dns
+  igw=$(igw_id)
+  if [[ -z "$igw" ]]; then
+    igw=$(aws_q ec2 create-internet-gateway --tag-specifications "$(tags internet-gateway "${NAME_PREFIX}-igw")" \
+        --query InternetGateway.InternetGatewayId)
+    ok "Created internet gateway ${NAME_PREFIX}-igw ($igw)"
+  else
+    ok "Using internet gateway ${NAME_PREFIX}-igw ($igw)"
+  fi
+  if [[ -z "$(aws_q ec2 describe-internet-gateways --internet-gateway-ids "$igw" \
+      --query "InternetGateways[0].Attachments[?VpcId=='$VPC_ID'].VpcId")" ]]; then
+    aws ec2 attach-internet-gateway --internet-gateway-id "$igw" --vpc-id "$VPC_ID"
+  fi
+
+  sn=$(subnet_id public)
+  if [[ -z "$sn" ]]; then
+    # In the nodes' zone: an NLB sends traffic only to targets in its own zones.
+    sn=$(aws_q ec2 create-subnet --vpc-id "$VPC_ID" --cidr-block "$PUBLIC_CIDR" --availability-zone "$AZ" \
+        --tag-specifications "$(tags subnet "${NAME_PREFIX}-public")" --query Subnet.SubnetId)
+    ok "Created public subnet ${NAME_PREFIX}-public ($sn, $PUBLIC_CIDR) in $AZ"
+  else
+    ok "Using public subnet ${NAME_PREFIX}-public ($sn)"
+  fi
+
+  rtb=$(public_rtb_id)
+  if [[ -z "$rtb" ]]; then
+    rtb=$(aws_q ec2 create-route-table --vpc-id "$VPC_ID" \
+        --tag-specifications "$(tags route-table "${NAME_PREFIX}-public-rtb")" --query RouteTable.RouteTableId)
+  fi
+  aws ec2 create-route --route-table-id "$rtb" --destination-cidr-block 0.0.0.0/0 --gateway-id "$igw" >/dev/null 2>&1 \
+    || aws ec2 replace-route --route-table-id "$rtb" --destination-cidr-block 0.0.0.0/0 --gateway-id "$igw"
+  aws ec2 associate-route-table --route-table-id "$rtb" --subnet-id "$sn" >/dev/null 2>&1 || true
+  ok "Route table ${NAME_PREFIX}-public-rtb ($rtb): 0.0.0.0/0 to the gateway, for the public subnet only"
+
+  sg=$(ensure_sg public "Public NLB: VerteX and Local UI from the allowed addresses")
+  # Exactly the allowed addresses on the public ports: add what is missing, remove the rest.
+  for c in $ALLOWED; do
+    for port in $PORTS; do rule ingress "$sg" tcp "$port" "$c" "public access"; done
+  done
+  while read -r id c p; do
+    [[ -n "$id" ]] || continue
+    if [[ " $ALLOWED " != *" $c "* || " $PORTS " != *" $p "* ]]; then
+      aws ec2 revoke-security-group-ingress --group-id "$sg" --security-group-rule-ids "$id" >/dev/null
+      ok "Removed $c on port $p"
+    fi
+  done <<<"$(aws_q ec2 describe-security-group-rules --filters "Name=group-id,Values=$sg" \
+      --query 'SecurityGroupRules[?!IsEgress].[SecurityGroupRuleId,CidrIpv4,FromPort]' || true)"
+  ok "Security group ${NAME_PREFIX}-public-sg: ports $PORTS from $ALLOWED"
+
+  PUBLIC_NLB_ARN=$(public_nlb_arn)
+  if [[ -z "$PUBLIC_NLB_ARN" ]]; then
+    # It joins the NLB group too: the nodes accept the app ports from that group, so their rules
+    # don't change. The public group only lets the allowed addresses in.
+    PUBLIC_NLB_ARN=$(aws_q elbv2 create-load-balancer --name "${NAME_PREFIX}-public-nlb" --type network --scheme internet-facing \
+        --subnets "$sn" --security-groups "$NLB_SG" "$sg" \
+        --tags "Key=Name,Value=${NAME_PREFIX}-public-nlb" "Key=$TAG_KEY,Value=$NAME_PREFIX" \
+        --query 'LoadBalancers[0].LoadBalancerArn')
+    ok "Created internet-facing NLB ${NAME_PREFIX}-public-nlb"
+  else
+    ok "Using ${NAME_PREFIX}-public-nlb"
+  fi
+
+  for port in $PORTS; do
+    if [[ "$port" == 5080 ]]; then targets="Id=${IDS[0]}"; else targets=$(printf 'Id=%s ' "${IDS[@]}"); fi
+    tg=$(public_tg_arn "$port")
+    if [[ -z "$tg" ]]; then
+      tg=$(aws_q elbv2 create-target-group --name "${NAME_PREFIX}-public-$port" --protocol TCP --port "$port" \
+          --vpc-id "$VPC_ID" --target-type instance --health-check-protocol TCP \
+          --tags "Key=Name,Value=${NAME_PREFIX}-public-$port" "Key=$TAG_KEY,Value=$NAME_PREFIX" \
+          --query 'TargetGroups[0].TargetGroupArn')
+    fi
+    # Off, as on the internal NLB: the nodes see the NLB's address, which their rules allow.
+    aws elbv2 modify-target-group-attributes --target-group-arn "$tg" \
+        --attributes "Key=preserve_client_ip.enabled,Value=false" >/dev/null
+    # shellcheck disable=SC2086
+    aws elbv2 register-targets --target-group-arn "$tg" --targets $targets
+    stale=""
+    for t in $(aws_q elbv2 describe-target-health --target-group-arn "$tg" --query 'TargetHealthDescriptions[].Target.Id'); do
+      [[ " $targets " == *" Id=$t "* ]] || stale+="Id=$t "
+    done
+    # shellcheck disable=SC2086
+    [[ -z "$stale" ]] || aws elbv2 deregister-targets --target-group-arn "$tg" --targets $stale
+    if ! aws_q elbv2 describe-listeners --load-balancer-arn "$PUBLIC_NLB_ARN" \
+         --query "Listeners[?Port==\`$port\`].ListenerArn" | grep -q arn; then
+      aws elbv2 create-listener --load-balancer-arn "$PUBLIC_NLB_ARN" --protocol TCP --port "$port" \
+        --default-actions "Type=forward,TargetGroupArn=$tg" >/dev/null
+    fi
+    ok "TCP $port -> ${NAME_PREFIX}-public-$port ($([[ "$port" == 5080 ]] && echo "node 1" || echo "${#IDS[@]} node(s)"))"
+  done
+
+  wait_until "NLB ${NAME_PREFIX}-public-nlb" "NLB ${NAME_PREFIX}-public-nlb active" 900 5 public_nlb_active \
+    || die "NLB ${NAME_PREFIX}-public-nlb is '${WAIT_STATE:-unknown}'; see the log."
+  # Wait for what can be healthy now: Local UI once it is up on node 1, VerteX once the cluster
+  # is (the internal NLB is created right after Deploy Cluster).
+  WAIT_PORTS=""
+  if [[ " $PORTS " == *" 5080 "* ]]; then WAIT_PORTS+="5080 "; fi
+  if [[ " $PORTS " == *" 443 "* && -n "$(nlb_arn)" ]]; then WAIT_PORTS+="443"; fi
+  if [[ -n "$WAIT_PORTS" ]]; then
+    wait_until "Nodes behind the public NLB" "Nodes healthy behind the public NLB" 600 10 public_healthy \
+      || warn "Not every node is healthy behind the public NLB yet; ./status.sh shows each port."
+  fi
+
+  ip=$(public_ip "$PUBLIC_NLB_ARN")
+  dns=$(aws_q elbv2 describe-load-balancers --load-balancer-arns "$PUBLIC_NLB_ARN" --query 'LoadBalancers[0].DNSName')
+  log "Public access on, from $ALLOWED only"
+  echo
+  public_urls "$ip" "$dns" "$PORTS"
+  cat <<EOF
+
+  The browser warns that the certificate doesn't name these addresses; continue past it.
+  Back to airgapped: ./deploy.sh --airgapped
+
+EOF
+}
+
+airgap() {  # --airgapped
+  log "Removing public access"
+  remove_public_access
+  check_no_internet "$VPC_ID"
+  [[ "$PUBLIC_ON" == false ]] || die "${NAME_PREFIX}-igw is still attached to $VPC_ID; see the log, then run ./deploy.sh --airgapped again."
+  ok "No internet gateway and no default route in $VPC_ID"
+  log "Done. $NAME_PREFIX is airgapped; ./deploy.sh --public opens it again."
+}
+
+# ---------------------------------------------------------------------------
 summary() {
   local ips
   ips=$(node_ips)
@@ -443,6 +647,12 @@ ready_for_next_step() {  # after --no-nlb: wait until Local UI answers on every 
   if wait_local_ui; then next_steps nodes; else echo "  Check again later with: ./connect.sh wait"; fi
 }
 
+if [[ -n "$PUBLIC_MODE" ]]; then
+  public_preflight
+  [[ "$PREFLIGHT_ONLY" == "true" ]] && { log "Preflight passed. Nothing changed."; exit 0; }
+  if [[ "$PUBLIC_MODE" == public ]]; then ensure_public_access; else airgap; fi
+  exit 0
+fi
 preflight
 [[ "$PREFLIGHT_ONLY" == "true" ]] && { log "Preflight passed. No resources created."; exit 0; }
 ensure_security_groups

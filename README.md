@@ -1,109 +1,100 @@
-# Deploy the VerteX Appliance in an Airgapped environment
+# VerteX appliance on AWS GovCloud: airgapped install
 
-Deploys the appliance into networks that allow **no public subnets**: no internet gateway,
-no NAT gateway, no public IPs, no route to the internet anywhere in the VPC. There is no
-bastion; you reach the nodes through AWS's own services, picked per deployment with
-`ACCESS_METHOD`. Everything learned from testing the airgap guide is built in: a 300 GB root
-volume (so kubelet doesn't garbage-collect the preloaded images), node-to-node rules, client
-IP preservation off, and the NLB created on a fixed VIP after Deploy Cluster.
+This kit installs the Palette VerteX Management Appliance (4.10.14) on AWS into a VPC with **no
+public subnets**: no internet gateway, no NAT gateway, no public IPs, and no route to the
+internet. There is no bastion. You reach the nodes from your workstation through an AWS service,
+and the kit takes you from an empty AWS account to a running VerteX with a tenant.
 
-## Access methods
+The scripts build the AWS side (or Terraform does, if you prefer), wait for the nodes, link them,
+create the load balancer on the cluster's virtual IP at the right moment, and configures the
+system console. Each step is also described for doing by hand.
 
-| | `eice` (default) | `ssm` |
-| --- | --- | --- |
-| What gets built | One EC2 Instance Connect Endpoint in the subnet | ssm, ssmmessages and ec2messages interface endpoints, an IAM role, a t3.micro Amazon Linux jump host (no inbound ports) |
-| Hourly cost | None | Three endpoints plus the jump host |
-| How you get in | SSH (port 22) through the endpoint; Local UI and the API ride `ssh -L` through node 1 | `aws ssm start-session` port forwarding to any node port |
-| Needs on your workstation | AWS CLI v2.12+, OpenSSH, your EC2 private key (`SSH_KEY_FILE`) | AWS CLI v2, `session-manager-plugin`; the key only for `ssh` |
+![Architecture: your workstation reaches a private subnet through an EC2 Instance Connect Endpoint or Session Manager; an internal NLB on the VIP fronts three appliance nodes, which also talk to each other directly. Public access and a Route 53 private zone are optional.](architecture.svg)
 
-`./connect.sh` hides the difference: the same commands work for both. `./connect.sh link` also
-needs `curl` and `jq`.
+## Start here
 
-## Files
+1. **Choose your options** in the [decision matrix](#decision-matrix) below.
+2. **Check the prerequisites** in [INSTALL.md, Before you start](INSTALL.md#before-you-start).
+3. **Install** with [INSTALL.md](INSTALL.md), the full guide. [INSTALLCMDS.md](INSTALLCMDS.md)
+   has just its commands. To build the AWS side with Terraform instead of the scripts, follow
+   [terraform/README.md](terraform/README.md), which returns you to INSTALL.md for the steps in
+   Local UI.
+4. **Optionally, give VerteX a domain name** and a trusted certificate with
+   [DNS-AND-CERTIFICATES.md](DNS-AND-CERTIFICATES.md).
 
-| File | What it does |
+## Decision matrix
+
+Each row is one choice. The first option is the default; the kit works without changing any of
+them.
+
+| Decision | Options | Choose this when | Where you set it |
+| --- | --- | --- | --- |
+| **How to build the AWS side** | **Scripts** (default) | You want the fewest tools: bash and the AWS CLI. `./teardown.sh` removes everything. | INSTALL.md, Steps 2-5 and 8 |
+| | **Terraform** | You manage infrastructure as code: plans to review, shared state, your own pipeline. Same resources and names as the scripts. | [terraform/README.md](terraform/README.md) |
+| **How you reach the nodes** | **EC2 Instance Connect Endpoint** (default) | No hourly cost and nothing to patch. Needs OpenSSH and your EC2 private key on the workstation. | `ACCESS_METHOD="eice"` (Terraform: `access_method`) |
+| | **Session Manager** | Access must be controlled through IAM, or SSH (port 22) isn't allowed. Adds three interface endpoints and a small jump host, billed hourly. Needs the Session Manager plugin. | `ACCESS_METHOD="ssm"` |
+| **How many nodes** | **3** (default) | Production: high availability, and the cluster survives the loss of one node. | `APP_COUNT="3"` (Terraform: `app_count`) |
+| | **1** | Evaluation or lab use, no high availability. In Local UI, also set CSI Placement Count and Mongo Replicas to 1 (INSTALL.md Step 8). | `APP_COUNT="1"` |
+| **How users reach VerteX** | **The cluster VIP** (default) | Nothing more to set up. Browsers warn about VerteX's self-signed certificate. | Nothing to set |
+| | **Your domain name** | Users need a trusted certificate, or tenants use single sign-on (each tenant gets its own subdomain). Needs DNS records and a certificate. | [DNS-AND-CERTIFICATES.md](DNS-AND-CERTIFICATES.md) |
+| **System console setup** | **`./configure.sh`** (default) | You want the settings in a reviewable file and applied the same way every time: admin password, activation, domain and TLS, SMTP, banners, a tenant and its sign-on. | `system.env` (INSTALL.md Step 10) |
+| | **By hand** | A few settings, set once in the system console. | The system console |
+| **Network exposure** | **Airgapped** (default) | Production, and anything that must stay off the internet. | Nothing to set |
+| | **Public access, for the addresses you allow** | An evaluation or demonstration from a workstation outside your network. Adds an internet gateway, a public subnet and an internet-facing load balancer; the nodes stay private. Switch it off again when you're done. | `./deploy.sh --public` and `--airgapped` (Terraform: `public_access`), [INSTALL.md, Public access](INSTALL.md#optional-public-access) |
+
+## Documents
+
+| Document | Use it for |
 | --- | --- |
-| `INSTALL.md` | The install guide: quick steps, then every step in full, with troubleshooting |
-| `INSTALLCMDS.md` | The guide's commands only, in order, with their options |
-| `DNS-AND-CERTIFICATES.md` | The DNS records and TLS certificate a name for VerteX needs, and where each goes |
-| `terraform/` | The same AWS resources as `create-aws-infra.sh`, `deploy.sh` and `teardown.sh`, as Terraform (see its README) |
-| `architecture.svg` | The architecture diagram shown in INSTALL.md |
-| `architecture.excalidraw` | Its editable source; open at excalidraw.com or in the VS Code Excalidraw extension |
-| `config.env.example` | Settings; copy to `config.env` |
-| `user-data.yaml.example` | The airgap guide's user data (`fusion` user); copy to `user-data.yaml`, set password and key |
-| `create-aws-infra.sh` | VPC and one private subnet; refuses any internet gateway or default route |
-| `deploy.sh` | Security groups, the access path, the nodes, and (without `--no-nlb`) the NLB on the VIP |
-| `connect.sh` | `localui`, `link`, `disks`, `console`, `ssh [N]`, `api`, `kubeconfig`, `nodes` from your workstation |
-| `status.sh` | Instances, access path, NLB and target health; `--watch` updates live until all are healthy |
-| `system.env.example` | System console and tenant settings; copy to `system.env` |
-| `configure.sh` | Applies `system.env` through the VerteX API: admin password, activation, domain and TLS, SMTP, proxies, banners, security, admins, backups, a tenant and its sign-on |
-| `teardown.sh` | Deletes everything, VPC and IAM role included; `--nlb-only` deletes just the NLB |
-| `logs/` | One log per script run (see Logs) |
+| [INSTALL.md](INSTALL.md) | The install guide: prerequisites, every step with what it builds and why, validation, troubleshooting and teardown |
+| [INSTALLCMDS.md](INSTALLCMDS.md) | The same steps as commands only, with each script's options |
+| [terraform/README.md](terraform/README.md) | Building and removing the AWS side with Terraform |
+| [DNS-AND-CERTIFICATES.md](DNS-AND-CERTIFICATES.md) | Giving VerteX a domain name: DNS records, the TLS certificate, and where each goes |
+| [link-nodes/README.md](link-nodes/README.md) | A standalone script that links appliance nodes, however they were deployed |
 
-## Run
+## Repository contents
 
-Works from macOS or Linux, on x86_64 or arm64. Each script checks for the tools and AWS
-credentials it needs first, and prints the install command for your platform if something is
-missing (INSTALL.md, "Before you start").
+| Path | What it is |
+| --- | --- |
+| `config.env.example` | Deployment settings. Copy to `config.env` and set the six values under REQUIRED. |
+| `user-data.yaml.example` | Node user data that creates your Local UI user. Copy to `user-data.yaml`, then set the password and your SSH public key. |
+| `system.env.example` | System console and tenant settings for `configure.sh`. Copy to `system.env`. |
+| `create-aws-infra.sh` | The VPC and its private subnet. Refuses any internet gateway or default route that public access didn't add. |
+| `deploy.sh` | Security groups, the access path and the nodes (`--no-nlb`), then the internal NLB on the VIP. `--public` and `--airgapped` switch public access on and off. |
+| `connect.sh` | Your way in: Local UI, linking the nodes, data drives, the VerteX console, SSH, the Kubernetes API, a kubeconfig. |
+| `status.sh` | Instances, access path, public access, the NLB and its target health. `--watch` follows it live. |
+| `configure.sh` | Applies `system.env` through the VerteX API. |
+| `teardown.sh` | Deletes everything the scripts built, after a typed confirmation. |
+| `lib.sh` | Shared by the scripts: settings checks, logging, waiting, lookups. |
+| `terraform/` | The AWS side as Terraform. |
+| `link-nodes/` | The standalone linking script. |
+| `architecture.svg`, `architecture.excalidraw` | The diagram above, and its editable source (open it at excalidraw.com or with the VS Code Excalidraw extension). |
 
-```bash
-cp config.env.example config.env               # set the six values at the top
-cp user-data.yaml.example user-data.yaml       # set the password and your SSH public key
-./create-aws-infra.sh
-./deploy.sh --no-nlb                           # everything except the NLB; waits until Local UI is up on
-                                               # every node (~25-30 min), then prints the next steps
-./connect.sh localui                           # https://localhost:5080, :5081, :5082
-./connect.sh link                              # links nodes 2 and 3 to node 1, waits until all are ready,
-                                               # prints the data drive for Storage Pool Drive
-```
-
-`./connect.sh link` signs in with the user and password from `user-data.yaml`. Then in Local
-UI on node 1 (`https://localhost:5080`), create the cluster with **VIP = `NLB_PRIVATE_IP`**, your
-Ubuntu Pro token, and **Storage Pool Drive = the data drive** `link` printed (`/dev/nvme1n1` on
-m5), and click **Deploy Cluster**. Right after:
-
-```bash
-./deploy.sh                                    # creates the NLB on the VIP
-./status.sh --watch                            # live until 6443, 30003, 443 are healthy on every node
-```
-
-The NLB must not exist when you enter the VIP: Local UI refuses an IP that any device
-already owns, and an NLB's IP belongs to its network interface.
-
-Once every port is healthy, sign in to VerteX through a forward of the VIP's port 443:
-
-```bash
-./connect.sh console                           # https://localhost:8443/system (system console)
-```
-
-Configure the system console and a tenant:
-
-```bash
-cp system.env.example system.env && chmod 600 system.env    # fill it in
-./configure.sh --dry-run                       # checks the settings and signs in; changes nothing
-./configure.sh
-```
+`config.env`, `user-data.yaml`, `system.env`, Terraform's settings and state, kubeconfig files
+and run logs hold passwords or deployment details. They are listed in `.gitignore`; keep them
+private.
 
 ## Logs
 
-Every run writes a log and prints its path first: `logs/<script>-<NAME_PREFIX>-<UTC time>.log`
+Every script run writes a log and prints its path first: `logs/<script>-<NAME_PREFIX>-<UTC time>.log`
 (`connect.sh` adds the command, as in `logs/connect-link-vxp-20261016T150000Z.log`). The
-console stays short; the log has the detail:
+terminal output stays short; the log has the detail:
 
-- the run: arguments, config file and settings, workstation, tool versions, AWS identity
-- every AWS CLI call: its arguments, exit code, time taken, output, and any error, including
-  errors the console doesn't show
-- every Local UI API call `./connect.sh link` makes: method, path, HTTP status, time taken,
+- the run: arguments, the settings file and its values, the workstation, tool versions and the
+  AWS identity
+- every AWS CLI call: arguments, exit code, time taken, output and any error, including errors
+  the terminal doesn't show
+- every Local UI API call that `./connect.sh link` makes: method, path, HTTP status, time taken,
   request and response
-- ssh and SSM forwards (with `ssh -v` output for `link`), kubectl steps, each check made
-  while waiting, and the AWS resources before `./teardown.sh` deletes them
-- where the run stopped and why, if it fails
+- SSH and Session Manager forwards, each check made while waiting, and the AWS resources before
+  `./teardown.sh` deletes them
+- where a run stopped and why, if it fails
 
-Passwords, Local UI sign-in tokens, link tokens and AWS secret keys are written as
-`<redacted>`, and only you can read the files. Set `LOG_DIR` in `config.env` to keep them
-elsewhere. To follow a run from another terminal: `tail -f "$(ls -t logs/*.log | head -1)"`.
+Passwords, Local UI sign-in tokens, link tokens and AWS secret keys appear as `<redacted>`, and
+only you can read the files. Set `LOG_DIR` in `config.env` to keep them elsewhere. To follow a run
+from another terminal: `tail -f "$(ls -t logs/*.log | head -1)"`.
 
-## Known issues
+## Getting help
 
-See the install guide's Troubleshooting table. The one most likely here: a node that hangs on
-its first active boot (EC2 status "impaired"; reboot it).
+Start with [INSTALL.md, Troubleshooting](INSTALL.md#troubleshooting). If you contact Spectro
+Cloud support, include the log of the run that failed.

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Network for a deployment with no public subnets: one VPC and one private subnet whose
 # route table has no default route. No internet gateway, no NAT gateway. DNS support and
-# DNS hostnames are on, which the SSM interface endpoints' private DNS needs.
+# DNS hostnames are on, which the SSM interface endpoints' private DNS needs. (Public access,
+# ./deploy.sh --public, adds its own gateway and subnet; this script accepts those.)
 # Safe to re-run: existing resources (found by Name tag) are reused.
 #
 # Usage: ./create-aws-infra.sh [-c config.env]
@@ -68,14 +69,14 @@ if [[ -z "$RTB" ]]; then
 fi
 aws ec2 associate-route-table --route-table-id "$RTB" --subnet-id "$PRIVATE_ID" >/dev/null 2>&1 || true
 
-# The premise: nothing in this VPC reaches the internet.
-[[ "$(aws_q ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC_ID" \
-    --query "RouteTables[].Routes[?DestinationCidrBlock=='0.0.0.0/0'][] | length(@)")" == "0" ]] \
-  || die "A route table in $VPC_ID has a default route; this deployment allows none."
-[[ -z "$(none_to_empty "$(aws_q ec2 describe-internet-gateways --filters "Name=attachment.vpc-id,Values=$VPC_ID" \
-    --query 'InternetGateways[0].InternetGatewayId')")" ]] \
-  || die "$VPC_ID has an internet gateway attached; this deployment allows none."
-ok "Route table $RTB: no default route; no internet gateway in the VPC"
+# The premise: nothing in this VPC reaches the internet (public access only lets the allowed
+# addresses in to its NLB).
+check_no_internet "$VPC_ID"
+if [[ "$PUBLIC_ON" == true ]]; then
+  ok "Route table $RTB: no default route; internet gateway for public access only (./deploy.sh --airgapped removes it)"
+else
+  ok "Route table $RTB: no default route; no internet gateway in the VPC"
+fi
 log_detail aws ec2 describe-vpcs --vpc-ids "$VPC_ID" --output json --query 'Vpcs[0].{Id:VpcId,Cidr:CidrBlock,State:State,Tags:Tags}'
 log_detail aws ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC_ID" --output json \
     --query 'RouteTables[].{Id:RouteTableId,Routes:Routes,Associations:Associations[].SubnetId}'

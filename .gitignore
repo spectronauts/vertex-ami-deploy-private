@@ -1,8 +1,7 @@
 # Secrets and per-deployment settings: copy the .example files and fill them in.
-config.env
+config*.env
 system.env
 user-data.yaml
-.fusion-password
 *.bak
 
 # Cluster-admin credentials written by ./connect.sh kubeconfig.
@@ -11,11 +10,9 @@ kubeconfig-*
 # Written by deploy.sh: this deployment's resource IDs.
 outputs-*.txt
 
-# Run logs written by every script.
+# Run logs written by the scripts and link-nodes.sh.
 logs/
-
-# Working drafts, not part of the tooling.
-bug-*.md
+link-nodes-*.log
 
 .DS_Store
 

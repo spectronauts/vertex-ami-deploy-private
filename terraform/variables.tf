@@ -83,9 +83,9 @@ variable "instance_type" {
 }
 
 variable "root_volume_size_gb" {
-  description = "Root volume in GB; at least 300 (below that kubelet can delete preloaded images during install)."
+  description = "Root volume in GB: 500 recommended, at least 300 (below that, kubelet can delete preloaded images during install)."
   type        = number
-  default     = 300
+  default     = 500
 
   validation {
     condition     = var.root_volume_size_gb >= 300
@@ -157,6 +157,37 @@ variable "jump_instance_type" {
   description = "Jump host instance type (access_method = ssm only)."
   type        = string
   default     = "t3.micro"
+}
+
+# --- Optional: public access --------------------------------------------------------------------
+
+variable "public_access" {
+  description = "Open VerteX (443) and node 1's Local UI (5080) to public_access_cidrs through an internet gateway, a public subnet and an internet-facing NLB. false (airgapped) removes all of it. The nodes keep no public IP either way."
+  type        = bool
+  default     = false
+}
+
+variable "public_access_cidrs" {
+  description = "Addresses allowed in when public_access = true, for example [\"203.0.113.10/32\"]."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([for c in var.public_access_cidrs :
+    can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", c)) && try(cidrsubnet(c, 0, 0) == c, false)])
+    error_message = "public_access_cidrs: IPv4 network addresses, for example 203.0.113.10/32."
+  }
+}
+
+variable "public_cidr" {
+  description = "The public subnet (public_access only), for the NLB alone: inside vpc_cidr, apart from private_cidr."
+  type        = string
+  default     = "10.0.250.0/27"
+
+  validation {
+    condition     = can(cidrhost(var.public_cidr, 0)) && tonumber(split("/", var.public_cidr)[1]) >= 16 && tonumber(split("/", var.public_cidr)[1]) <= 28
+    error_message = "public_cidr: a network with a /16 to /28 prefix, for example 10.0.250.0/27."
+  }
 }
 
 # --- Fixed by the design; change only if you know why -------------------------------------------

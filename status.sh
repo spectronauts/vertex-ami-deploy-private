@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What deploy.sh built: instances, the access path, the NLB (VIP) and target health.
+# What deploy.sh built: instances, the access path, public access, the NLB (VIP) and target health.
 #
 # Usage: ./status.sh [-c config.env] [--watch]
 #   --watch  keep checking the NLB and each port's target health: one updating line each, with
@@ -112,6 +112,26 @@ else
     ok "$svc endpoint: $(aws_q ec2 describe-vpc-endpoints --filters "Name=vpc-id,Values=$(vpc_id)" \
         "Name=service-name,Values=com.amazonaws.$REGION.$svc" --query 'VpcEndpoints[0].State')"
   done
+fi
+
+log "Public access"
+PUBLIC_NLB_ARN=$(public_nlb_arn)
+if [[ -n "$PUBLIC_NLB_ARN" ]]; then
+  ok "${NAME_PREFIX}-public-nlb $(aws_q elbv2 describe-load-balancers --load-balancer-arns "$PUBLIC_NLB_ARN" \
+      --query 'LoadBalancers[0].State.Code'), open to $(public_allowed) (./deploy.sh --airgapped closes it)"
+  public_urls "$(public_ip "$PUBLIC_NLB_ARN")" "$(aws_q elbv2 describe-load-balancers --load-balancer-arns "$PUBLIC_NLB_ARN" \
+      --query 'LoadBalancers[0].DNSName')" "$PUBLIC_PORTS"
+  for port in $PUBLIC_PORTS; do
+    tg=$(public_tg_arn "$port")
+    [[ -n "$tg" ]] || continue
+    read -r h t rest <<<"$(port_health "$tg")"
+    printf '  %-6s %s/%s healthy%s\n' "$port" "$h" "$t" "${rest:+ ($rest)}"
+    logf INFO "public port $port: $h/$t healthy${rest:+ ($rest)}"
+  done
+elif [[ -n "$(igw_id)" ]]; then
+  warn "No public NLB, but ${NAME_PREFIX}-igw is still there; ./deploy.sh --airgapped removes it."
+else
+  ok "Off: no internet gateway, no public NLB (./deploy.sh --public opens VerteX and Local UI to your address)"
 fi
 
 if [[ "$WATCH" == "true" ]]; then watch_nlb; exit 0; fi

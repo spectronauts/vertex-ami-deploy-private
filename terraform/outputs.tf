@@ -39,6 +39,15 @@ output "nlb_dns" {
   value = var.create_nlb ? aws_lb.nlb[0].dns_name : "(not created yet: set create_nlb = true after Deploy Cluster, then apply)"
 }
 
+output "public_access" {
+  description = "Where VerteX and node 1's Local UI answer from public_access_cidrs, or that the deployment is airgapped."
+  value = var.public_access ? join("\n", compact([
+    contains(keys(local.public_ports), "443") ? "VerteX            https://${data.aws_network_interface.public_nlb[0].association[0].public_ip}/system (system console), https://${data.aws_network_interface.public_nlb[0].association[0].public_ip}/ (tenants)" : "",
+    contains(keys(local.public_ports), "5080") ? "Local UI node 1   https://${aws_lb.public[0].dns_name}:5080" : "",
+    "Open to           ${join(" ", var.public_access_cidrs)}",
+  ])) : "Airgapped: no internet gateway and no public NLB (public_access = true opens VerteX and Local UI to public_access_cidrs)."
+}
+
 # The same settings as config.env for the helper scripts (../connect.sh, ../status.sh,
 # ../configure.sh), which find this deployment's resources by name and tag:
 #   terraform output -raw config_env > ../config.env
