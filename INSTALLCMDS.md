@@ -164,6 +164,14 @@ The VerteX console from your workstation:
                                   # options: console [port]   (Ctrl-C to stop)
 ```
 
+The internal registry (Zot) from your workstation:
+
+```bash
+./connect.sh registry             # VIP 30003 -> https://localhost:30003: Zot's sign-in page; user
+                                  # admin (OCI Pack Registry Username), password = the OCI Pack
+                                  # Registry Password; options: registry [port]   (Ctrl-C to stop)
+```
+
 kubectl from your workstation:
 
 ```bash
@@ -201,7 +209,8 @@ To give VerteX a domain name and a trusted certificate, see
 
 ```bash
 ./deploy.sh --public              # internet gateway, public subnet, internet-facing NLB: VerteX on
-                                  # https://<public IP>/ (by IP, not DNS name), node 1's Local UI on
+                                  # https://<public IP>/ (by IP, not DNS name), the registry on
+                                  # https://<public IP>:30003, node 1's Local UI on
                                   # https://<NLB DNS name>:5080; only PUBLIC_ACCESS_CIDRS gets in
 ./status.sh                       # where to connect, who is allowed in, target health
 ./deploy.sh --airgapped           # removes all of it

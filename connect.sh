@@ -12,6 +12,8 @@
 #   ssh [N]      shell on node N (default 1) as SSH_USER
 #   console [port]  forward the VIP's 443, VerteX's system console and tenant UI, to
 #                https://localhost:<port> (default 8443): sign in at /system, or at / for a tenant
+#   registry [port]  forward the VIP's 30003, the internal Zot registry and its sign-in page, to
+#                https://localhost:<port> (default 30003)
 #   api          forward the VIP's Kubernetes API to https://localhost:6443 (for kubectl)
 #   kubeconfig [file]  copy node 1's admin kubeconfig, pointed at the api forward
 #                (default file: kubeconfig-<NAME_PREFIX>)
@@ -29,8 +31,8 @@ SCRIPT_ARGS=("$@")
 CMD="${1:-}"; ARG="${2:-1}"
 cd "$(dirname "$0")"
 case "$CMD" in
-  nodes|localui|link|disks|wait|console|ssh|api|kubeconfig) LOG_NAME="connect-$CMD" ;;
-  *) sed -n '2,24p' "$0"; exit 2 ;;
+  nodes|localui|link|disks|wait|console|registry|ssh|api|kubeconfig) LOG_NAME="connect-$CMD" ;;
+  *) sed -n '2,26p' "$0"; exit 2 ;;
 esac
 # shellcheck source=lib.sh
 source ./lib.sh
@@ -261,6 +263,38 @@ wait_synced() {  # base-port node-count leader-jwt: one line per node until node
   die "After 10 minutes not every node is Ready, Synced and Healthy. Node 1 lists: $(jq -r '[.peers[]? | .ip // "?"] | join(", ")' <<<"$res")"
 }
 
+# --- Forwards to the VIP: the VerteX console (443) and the registry (30003) ------------------------
+vip_forward() {  # remote-port local-port command default-port: localhost:<local-port> -> the VIP's <remote-port>
+  # In the background, through node 1 (eice) or the jump host (ssm); sets FWD_PID and FWD_OUT. A
+  # normal user can't listen on ports below 1024 (macOS refuses it on the loopback address too).
+  local remote=$1 port=$2 cmd=$3 dflt=$4
+  [[ "$port" =~ ^[0-9]+$ && $port -ge 1 && $port -le 65535 ]] || die "Port must be a number, for example $dflt."
+  [[ -n "$NLB_PRIVATE_IP" ]] || die "NLB_PRIVATE_IP is not set in $CONFIG."
+  [[ -n "$(nlb_arn)" ]] || die "No NLB yet: port $remote is reached on the VIP, which the NLB provides (./deploy.sh after Deploy Cluster)."
+  if [[ $port -lt 1024 && $(id -u) -ne 0 ]]; then
+    die "Only root can listen on localhost:$port. Use a port from 1024 up: ./connect.sh $cmd $dflt"
+  fi
+  if port_open localhost "$port"; then die "Something already listens on localhost:$port (another forward?). Pick another port: ./connect.sh $cmd <port>"; fi
+  KILL_JOBS_ON_EXIT=true; QUIET_EXIT=true
+  if [[ "$ACCESS_METHOD" == "eice" ]]; then
+    eice_opts
+    FWD_OUT="$_LOG_TMP/ssh-$cmd-forward.bg"
+    ssh "${EICE_OPTS[@]}" -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L "$port:$NLB_PRIVATE_IP:$remote" \
+        "$SSH_USER@${IDS[0]}" 2>>"$FWD_OUT" &
+    logf INFO "$cmd forward (pid $!): localhost:$port -> $NLB_PRIVATE_IP:$remote through node 1 (${IDS[0]})"
+  else
+    SSM_QUIET=true; ssm_forward "$NLB_PRIVATE_IP" "$remote" "$port"; FWD_OUT="$_LOG_TMP/ssm-localhost-$port.bg"
+  fi
+  FWD_PID=$!
+  wait_port "$port" "$FWD_OUT"
+}
+vip_forward_hold() {  # keep the forward open until Ctrl-C; say so if it stopped on an error
+  wait "$FWD_PID" || true
+  if [[ -s "$FWD_OUT" ]] && grep -qiE 'error|denied|refused|closed' "$FWD_OUT"; then
+    warn "The forward stopped: $(grep -iE 'error|denied|refused|closed' "$FWD_OUT" | tail -1)"; exit 1
+  fi
+}
+
 case "$CMD" in
   nodes)
     for i in "${!IDS[@]}"; do echo "node $((i + 1))  ${IDS[$i]}  ${IPS[$i]}"; done ;;
@@ -369,29 +403,10 @@ case "$CMD" in
     echo "Keep ./connect.sh api running in another terminal, then: kubectl --kubeconfig $out get nodes" ;;
 
   console)
-    # The VerteX UI on the VIP's 443, at https://localhost:<port>. A normal user can't listen on
-    # ports below 1024 (macOS refuses it on the loopback address too), hence 8443.
+    # The VerteX UI on the VIP's 443, at https://localhost:<port> (default 8443).
     port="${2:-8443}"
-    [[ "$port" =~ ^[0-9]+$ && $port -ge 1 && $port -le 65535 ]] || die "Port must be a number, for example 8443."
-    [[ -n "$NLB_PRIVATE_IP" ]] || die "NLB_PRIVATE_IP is not set in $CONFIG."
-    [[ -n "$(nlb_arn)" ]] || die "No NLB yet: VerteX is reached on the VIP, which the NLB provides (./deploy.sh after Deploy Cluster)."
-    if [[ $port -lt 1024 && $(id -u) -ne 0 ]]; then
-      die "Only root can listen on localhost:$port. Use a port from 1024 up: ./connect.sh console 8443"
-    fi
-    if port_open localhost "$port"; then die "Something already listens on localhost:$port (another forward?). Pick another port: ./connect.sh console <port>"; fi
-    KILL_JOBS_ON_EXIT=true; QUIET_EXIT=true
+    vip_forward 443 "$port" console 8443
     url="https://localhost:$port"; [[ $port -eq 443 ]] && url="https://localhost"
-    if [[ "$ACCESS_METHOD" == "eice" ]]; then
-      eice_opts
-      fwd_out="$_LOG_TMP/ssh-console-forward.bg"
-      ssh "${EICE_OPTS[@]}" -o BatchMode=yes -o ExitOnForwardFailure=yes -N -L "$port:$NLB_PRIVATE_IP:443" \
-          "$SSH_USER@${IDS[0]}" 2>>"$fwd_out" &
-      logf INFO "console forward (pid $!): localhost:$port -> $NLB_PRIVATE_IP:443 through node 1 (${IDS[0]})"
-    else
-      SSM_QUIET=true; ssm_forward "$NLB_PRIVATE_IP" 443 "$port"; fwd_out="$_LOG_TMP/ssm-localhost-$port.bg"
-    fi
-    fwd_pid=$!
-    wait_port "$port" "$fwd_out"
     code=$(curl -sk -o /dev/null -m 15 -w '%{http_code}' "https://localhost:$port/v1/auth/sso/providers" || true)
     logf INFO "VerteX API check through the forward: HTTP ${code:-none}"
     case "$code" in
@@ -409,10 +424,24 @@ case "$CMD" in
       echo "  https://$domain$([[ $port -eq 443 ]] || echo ":$port")/system"
     fi
     echo
-    wait "$fwd_pid" || true
-    if [[ -s "$fwd_out" ]] && grep -qiE 'error|denied|refused|closed' "$fwd_out"; then
-      warn "The forward stopped: $(grep -iE 'error|denied|refused|closed' "$fwd_out" | tail -1)"; exit 1
-    fi ;;
+    vip_forward_hold ;;
+
+  registry)
+    # The internal Zot registry on the VIP's 30003, its sign-in page and API, at https://localhost:<port>.
+    port="${2:-30003}"
+    vip_forward 30003 "$port" registry 30003
+    code=$(curl -sk -o /dev/null -m 15 -w '%{http_code}' "https://localhost:$port/v2/" || true)
+    logf INFO "Registry check through the forward: HTTP ${code:-none}"
+    case "$code" in
+      2*|401) ok "The registry answers on the VIP $NLB_PRIVATE_IP:30003" ;;
+      *) warn "The registry did not answer yet (HTTP ${code:-none}); is port 30003 healthy? ./status.sh" ;;
+    esac
+    echo
+    echo "  Registry (Zot):  https://localhost:$port"
+    echo "  Sign in as the OCI Pack Registry Username (admin unless changed) with the OCI Pack Registry"
+    echo "  Password set when the cluster was created. Accept the certificate warning. Ctrl-C to stop."
+    echo
+    vip_forward_hold ;;
 
   api)
     [[ -n "$NLB_PRIVATE_IP" ]] || die "NLB_PRIVATE_IP is not set."
@@ -425,5 +454,5 @@ case "$CMD" in
       ssm_forward "$NLB_PRIVATE_IP" 6443 6443; wait
     fi ;;
 
-  *) sed -n '2,24p' "$0"; exit 2 ;;
+  *) sed -n '2,26p' "$0"; exit 2 ;;
 esac

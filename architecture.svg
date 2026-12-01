@@ -19,7 +19,7 @@
 <text x="68" y="233" font-size="17" fill="#495057">Public subnet 10.0.250.0/27</text>
 <rect x="70" y="245" width="410" height="110" rx="12" fill="#ffffff" stroke="#868e96" stroke-width="2" stroke-dasharray="8 6"/>
 <text x="275.0" y="285.8" font-size="15" fill="#495057" text-anchor="middle" font-weight="600">Internet-facing NLB (public access)</text>
-<text x="275.0" y="305.2" font-size="15" fill="#495057" text-anchor="middle">443 to every node, 5080 to node 1</text>
+<text x="275.0" y="305.2" font-size="15" fill="#495057" text-anchor="middle">443 and 30003 to every node, 5080 to node 1</text>
 <text x="275.0" y="324.8" font-size="15" fill="#495057" text-anchor="middle">only from the addresses you allow</text>
 <rect x="50" y="400" width="1250" height="530" rx="12" fill="#ebfbee" stroke="#2f9e44" stroke-width="2"/>
 <text x="68" y="428" font-size="17" fill="#2f9e44">Private subnet 10.0.11.0/24  ·  route table: local route only</text>
