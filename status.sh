@@ -131,7 +131,7 @@ if [[ -n "$PUBLIC_NLB_ARN" ]]; then
 elif [[ -n "$(igw_id)" ]]; then
   warn "No public NLB, but ${NAME_PREFIX}-igw is still there; ./deploy.sh --airgapped removes it."
 else
-  ok "Off: no internet gateway, no public NLB (./deploy.sh --public opens VerteX and Local UI to your address)"
+  ok "Off: no internet gateway, no public NLB (./deploy.sh --public opens VerteX, the registry and Local UI to your address)"
 fi
 
 if [[ "$WATCH" == "true" ]]; then watch_nlb; exit 0; fi

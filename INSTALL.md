@@ -475,6 +475,18 @@ with `./connect.sh console <port>`. Once VerteX has your domain's certificate, m
 the forward to avoid the certificate warning: add `127.0.0.1 <domain>` to `/etc/hosts` and open
 `https://<domain>:8443/system`.
 
+### The internal registry from your workstation
+
+```
+./connect.sh registry         # or: ./connect.sh registry <port>
+```
+
+It forwards the VIP's port 30003, VerteX's internal registry (Zot), to `https://localhost:30003`,
+checks that the registry answers, and runs until you press Ctrl-C. Open that address for Zot's
+sign-in page. The user is the **OCI Pack Registry Username** (`admin` unless you changed it),
+and the password is the **OCI Pack Registry Password** you set in Step 8. The registry's
+certificate doesn't name `localhost`, so the browser warns; continue past it.
+
 ### kubectl from your workstation
 
 1. `./connect.sh kubeconfig` copies node 1's `/etc/kubernetes/admin.conf` to
@@ -562,17 +574,18 @@ To do it by hand instead, sign in to the system console as above. Activation is 
 
 ## Optional: public access
 
-The deployment is airgapped unless you open it. `./deploy.sh --public` makes VerteX and node 1's
-Local UI reachable from the addresses you allow, for example for an evaluation from your
-workstation. `./deploy.sh --airgapped` removes all of it again. Either works any time after
-`./deploy.sh --no-nlb`. Local UI answers once it is up on node 1, and VerteX once the cluster is.
+The deployment is airgapped unless you open it. `./deploy.sh --public` makes VerteX, its internal
+registry and node 1's Local UI reachable from the addresses you allow, for example for an
+evaluation from your workstation. `./deploy.sh --airgapped` removes all of it again. Either works
+any time after `./deploy.sh --no-nlb`. Local UI answers once it is up on node 1, and VerteX and
+the registry once the cluster is.
 
 | | Airgapped (default) | Public (`./deploy.sh --public`) |
 | --- | --- | --- |
 | Internet gateway | None | `<NAME_PREFIX>-igw` |
 | Subnets | Private only | Also `<NAME_PREFIX>-public` (`PUBLIC_CIDR`, default `10.0.250.0/27`), with a default route to the gateway in a route table of its own |
-| Load balancers | The internal NLB on the VIP | Also `<NAME_PREFIX>-public-nlb`, internet-facing: VerteX on 443 (every node), node 1's Local UI on 5080 |
-| Who can connect | Only through `./connect.sh` | Also the addresses in `PUBLIC_ACCESS_CIDRS`, on those two ports only. If it is empty, only the public IP of the machine that runs `--public`. |
+| Load balancers | The internal NLB on the VIP | Also `<NAME_PREFIX>-public-nlb`, internet-facing: VerteX on 443 and the registry on 30003 (every node), node 1's Local UI on 5080 |
+| Who can connect | Only through `./connect.sh` | Also the addresses in `PUBLIC_ACCESS_CIDRS`, on those three ports only. If it is empty, only the public IP of the machine that runs `--public`. |
 
 Either way, the nodes have no public IP and their subnet has no route to the internet, so nothing
 on them can reach out. The public NLB only forwards connections in. It also joins the NLB security
@@ -589,8 +602,13 @@ Where to connect:
 - **VerteX:** `https://<public IP>/system` for the system console, and `https://<public IP>/` for
   tenants. Use the IP address, not the NLB's DNS name. VerteX reads the first part of a host name
   as a tenant name, so tenant sign-in through the DNS name fails.
+- **The registry (Zot):** `https://<public IP>:30003`, with the user and password in Step 9.
 - **Local UI on node 1:** `https://<NLB DNS name>:5080`. A host name different from VerteX's keeps
   the two sign-ins apart. The other nodes' Local UI stays on `./connect.sh localui`.
+
+Browsers share cookies across ports on one host. If signing in to the registry signs you out of
+VerteX or Local UI, open the registry at the NLB's DNS name instead, or the other way round; both
+names reach the same NLB.
 
 The certificates name the VIP and the nodes' private addresses, not these, so the browser warns
 about them; continue past the warning. With Terraform, set `public_access` and

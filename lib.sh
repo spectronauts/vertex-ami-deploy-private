@@ -295,7 +295,7 @@ check_config() {  # sets CONFIG_PROBLEMS
   if [[ "$APP_COUNT" =~ ^[0-9]+$ && $((APP_COUNT % 2)) -eq 0 ]]; then warn "APP_COUNT=$APP_COUNT: use an odd number (3) so etcd keeps a majority."; fi
   if [[ -n "$SSH_KEY_FILE" && ! -f "$SSH_KEY_FILE" ]]; then warn "SSH_KEY_FILE $SSH_KEY_FILE doesn't exist."; fi
   if [[ " $PUBLIC_ACCESS_CIDRS " == *" 0.0.0.0/0 "* ]]; then
-    warn "PUBLIC_ACCESS_CIDRS has 0.0.0.0/0: with public access on, anyone on the internet reaches the VerteX and Local UI sign-in pages."; fi
+    warn "PUBLIC_ACCESS_CIDRS has 0.0.0.0/0: with public access on, anyone on the internet reaches the VerteX, registry and Local UI sign-in pages."; fi
   for p in ${bad[@]+"${bad[@]}"}; do warn "$p"; done
   CONFIG_PROBLEMS=${#bad[@]}
   logf INFO "Settings check: $CONFIG_PROBLEMS problem(s)"
@@ -473,13 +473,14 @@ node_ips() {  # node private IPs in node-1..N order
 }
 
 # --- Public access (./deploy.sh --public): an internet-facing NLB in a public subnet of its own ---
-# VerteX on every node; Local UI on node 1 only: each node has its own Local UI and sign-in, and a
-# browser shares cookies across ports on one host name.
-PUBLIC_PORTS="443 5080"
+# VerteX and the registry on every node; Local UI on node 1 only: each node has its own Local UI
+# and sign-in, and a browser shares cookies across ports on one host name. Target groups are
+# <prefix>-pub-<port>: AWS allows 32 characters.
+PUBLIC_PORTS="443 30003 5080"
 igw_id()         { none_to_empty "$(aws_q ec2 describe-internet-gateways --filters "Name=tag:Name,Values=${NAME_PREFIX}-igw" "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" --query 'InternetGateways[0].InternetGatewayId')"; }
 public_rtb_id()  { none_to_empty "$(aws_q ec2 describe-route-tables --filters "Name=tag:Name,Values=${NAME_PREFIX}-public-rtb" "Name=tag:$TAG_KEY,Values=$NAME_PREFIX" --query 'RouteTables[0].RouteTableId')"; }
 public_nlb_arn() { none_to_empty "$(aws_q elbv2 describe-load-balancers --names "${NAME_PREFIX}-public-nlb" --query 'LoadBalancers[0].LoadBalancerArn')"; }
-public_tg_arn()  { none_to_empty "$(aws_q elbv2 describe-target-groups --names "${NAME_PREFIX}-public-$1" --query 'TargetGroups[0].TargetGroupArn')"; }
+public_tg_arn()  { none_to_empty "$(aws_q elbv2 describe-target-groups --names "${NAME_PREFIX}-pub-$1" --query 'TargetGroups[0].TargetGroupArn')"; }
 public_ip() {  # public-nlb-arn -> its public IP
   none_to_empty "$(aws_q ec2 describe-network-interfaces --filters "Name=description,Values=ELB ${1#*:loadbalancer/}" \
       --query 'NetworkInterfaces[0].Association.PublicIp')"
@@ -488,10 +489,11 @@ public_allowed() {  # the addresses the public security group lets in, space-sep
   none_to_empty "$(aws_q ec2 describe-security-group-rules --filters "Name=group-id,Values=$(sg_id public)" \
       --query 'SecurityGroupRules[?!IsEgress].CidrIpv4' | tr '\t' '\n' | sort -u | paste -sd' ' -)"
 }
-public_urls() {  # public-ip dns-name ports: where VerteX and Local UI answer through the public NLB
+public_urls() {  # public-ip dns-name ports: where VerteX, the registry and Local UI answer through the public NLB
   # VerteX by IP address: it reads a host name's first label as a tenant name, so tenant sign-in
   # through the NLB's DNS name fails. Local UI by DNS name, so its sign-in stays apart from VerteX's.
   if [[ " $3 " == *" 443 "* ]]; then printf '  VerteX            https://%s/system (system console), https://%s/ (tenants)\n' "$1" "$1"; fi
+  if [[ " $3 " == *" 30003 "* ]]; then printf '  Registry (Zot)    https://%s:30003\n' "$1"; fi
   if [[ " $3 " == *" 5080 "* ]]; then printf '  Local UI node 1   https://%s:5080\n' "$2"; fi
 }
 
@@ -554,7 +556,7 @@ remove_public_access() {  # delete what ./deploy.sh --public built: the NLB firs
   for port in $PUBLIC_PORTS; do
     tg=$(public_tg_arn "$port")
     if [[ -n "$tg" ]]; then
-      retry 8 "Deleting target group ${NAME_PREFIX}-public-$port" "Target group ${NAME_PREFIX}-public-$port deleted" \
+      retry 8 "Deleting target group ${NAME_PREFIX}-pub-$port" "Target group ${NAME_PREFIX}-pub-$port deleted" \
         aws elbv2 delete-target-group --target-group-arn "$tg"
     fi
   done

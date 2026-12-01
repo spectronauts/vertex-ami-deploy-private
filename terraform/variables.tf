@@ -162,7 +162,7 @@ variable "jump_instance_type" {
 # --- Optional: public access --------------------------------------------------------------------
 
 variable "public_access" {
-  description = "Open VerteX (443) and node 1's Local UI (5080) to public_access_cidrs through an internet gateway, a public subnet and an internet-facing NLB. false (airgapped) removes all of it. The nodes keep no public IP either way."
+  description = "Open VerteX (443), the registry (Zot, 30003) and node 1's Local UI (5080) to public_access_cidrs through an internet gateway, a public subnet and an internet-facing NLB. false (airgapped) removes all of it. The nodes keep no public IP either way."
   type        = bool
   default     = false
 }

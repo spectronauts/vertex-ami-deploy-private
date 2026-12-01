@@ -94,8 +94,9 @@ Use one or the other for a deployment: don't run `../deploy.sh` or `../teardown.
 
 ## Optional: public access
 
-Off by default (airgapped). To open VerteX and node 1's Local UI to the addresses you allow, for
-example for an evaluation from your workstation, set in `terraform.tfvars`:
+Off by default (airgapped). To open VerteX, its internal registry and node 1's Local UI to the
+addresses you allow, for example for an evaluation from your workstation, set in
+`terraform.tfvars`:
 
 ```
 public_access       = true
@@ -103,14 +104,17 @@ public_access_cidrs = ["203.0.113.10/32"]    # your public IP: curl https://chec
 ```
 
 and apply. It adds an internet gateway, a public subnet (`public_cidr`, default `10.0.250.0/27`)
-with a route table of its own, and an internet-facing NLB. The NLB sends VerteX (443) to every
-node and Local UI (5080) to node 1, and accepts only `public_access_cidrs`. The nodes keep no
+with a route table of its own, and an internet-facing NLB. The NLB sends VerteX (443) and the
+registry (30003) to every node and Local UI (5080) to node 1, and accepts only
+`public_access_cidrs`. The nodes keep no
 public IP and no route to the internet, and their security group rules don't change.
 `terraform output public_access` shows where to connect:
 
 - **VerteX:** `https://<public IP>/system`, and `https://<public IP>/` for tenants. Use the IP
   address: VerteX reads the first part of a host name as a tenant name, so tenant sign-in through
   the NLB's DNS name fails.
+- **The registry (Zot):** `https://<public IP>:30003`; sign in as the OCI Pack Registry Username
+  (`admin` unless you changed it) with the OCI Pack Registry Password.
 - **Local UI on node 1:** `https://<NLB DNS name>:5080`, so its sign-in stays apart from VerteX's.
 
 Set `public_access = false` and apply to remove all of it again. Terraform waits while AWS

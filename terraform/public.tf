@@ -1,19 +1,21 @@
 # Public access, off unless public_access = true, as ../deploy.sh --public: an internet gateway, a
-# public subnet with its own route table, and an internet-facing NLB with VerteX on 443 (every
-# node) and node 1's Local UI on 5080, open only to public_access_cidrs. The nodes keep no public
+# public subnet with its own route table, and an internet-facing NLB with VerteX on 443 and the
+# registry on 30003 (every node), and node 1's Local UI on 5080, open only to
+# public_access_cidrs. The nodes keep no public
 # IP, and the private subnet's route table keeps no default route. public_access = false
 # removes all of it (airgapped).
 
 locals {
   public_count = var.public_access ? 1 : 0
-  # VerteX on every node; Local UI on node 1 only: each node has its own Local UI and sign-in, and
-  # a browser shares cookies across ports on one host name. Only ports the nodes accept from the
-  # NLB group, which the public NLB joins.
-  public_ports = var.public_access ? { for p in [443, 5080] : tostring(p) => p if contains(var.app_ports, p) } : {}
-  public_targets = merge(
-    contains(keys(local.public_ports), "443") ? { for i in range(var.app_count) : "443-node-${i + 1}" => { port = "443", node = i } } : {},
-    contains(keys(local.public_ports), "5080") ? { "5080-node-1" = { port = "5080", node = 0 } } : {},
-  )
+  # VerteX and the registry on every node; Local UI on node 1 only: each node has its own Local UI
+  # and sign-in, and a browser shares cookies across ports on one host name. Only ports the nodes
+  # accept from the NLB group, which the public NLB joins.
+  public_ports = var.public_access ? { for p in [443, 30003, 5080] : tostring(p) => p if contains(var.app_ports, p) } : {}
+  public_targets = merge([
+    for port in keys(local.public_ports) : {
+      for i in(port == "5080" ? [0] : range(var.app_count)) : "${port}-node-${i + 1}" => { port = port, node = i }
+    }
+  ]...)
   public_rules = {
     for pair in setproduct(var.public_access_cidrs, values(local.public_ports)) :
     "${pair[0]}-${pair[1]}" => { cidr = pair[0], port = pair[1] }
@@ -81,7 +83,7 @@ resource "aws_route_table_association" "public" {
 resource "aws_security_group" "public" {
   count       = local.public_count
   name        = "${var.name_prefix}-public-sg"
-  description = "Public NLB: VerteX and Local UI from the allowed addresses"
+  description = "Public NLB: VerteX, the registry and Local UI from the allowed addresses"
   vpc_id      = aws_vpc.main.id
   tags        = { Name = "${var.name_prefix}-public-sg" }
 }
@@ -111,15 +113,16 @@ resource "aws_lb" "public" {
 }
 
 resource "aws_lb_target_group" "public" {
-  for_each    = local.public_ports
-  name        = "${var.name_prefix}-public-${each.key}"
+  for_each = local.public_ports
+  # <prefix>-pub-<port>: AWS allows 32 characters.
+  name        = "${var.name_prefix}-pub-${each.key}"
   port        = each.value
   protocol    = "TCP"
   vpc_id      = aws_vpc.main.id
   target_type = "instance"
   # Off, as on the internal NLB: the nodes see the NLB's address, which their rules allow.
   preserve_client_ip = "false"
-  tags               = { Name = "${var.name_prefix}-public-${each.key}" }
+  tags               = { Name = "${var.name_prefix}-pub-${each.key}" }
 
   health_check {
     protocol = "TCP"
@@ -158,6 +161,6 @@ data "aws_network_interface" "public_nlb" {
 check "public_access_open_to_all" {
   assert {
     condition     = !(var.public_access && contains(var.public_access_cidrs, "0.0.0.0/0"))
-    error_message = "public_access_cidrs has 0.0.0.0/0: anyone on the internet reaches the VerteX and Local UI sign-in pages."
+    error_message = "public_access_cidrs has 0.0.0.0/0: anyone on the internet reaches the VerteX, registry and Local UI sign-in pages."
   }
 }

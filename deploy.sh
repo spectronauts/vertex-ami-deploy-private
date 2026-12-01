@@ -17,10 +17,10 @@
 #                a device already owns: run --no-nlb, enter NLB_PRIVATE_IP as the VIP, click
 #                Deploy Cluster, then run ./deploy.sh to create the NLB on that IP.
 #   --public     public access, any time after --no-nlb: an internet gateway, a public subnet
-#                (PUBLIC_CIDR) and an internet-facing NLB with VerteX on 443 (every node) and
-#                node 1's Local UI on 5080, open only to PUBLIC_ACCESS_CIDRS (empty: this
-#                machine's public IP). Run it again after changing PUBLIC_ACCESS_CIDRS. The nodes
-#                keep no public IP and no route to the internet.
+#                (PUBLIC_CIDR) and an internet-facing NLB with VerteX on 443 and the registry
+#                on 30003 (every node), and node 1's Local UI on 5080, open only to
+#                PUBLIC_ACCESS_CIDRS (empty: this machine's public IP). Run it again after
+#                changing PUBLIC_ACCESS_CIDRS. The nodes keep no public IP and no route out.
 #   --airgapped  remove public access: no internet gateway and no default route again
 
 set -euo pipefail
@@ -512,7 +512,7 @@ ensure_public_access() {
   aws ec2 associate-route-table --route-table-id "$rtb" --subnet-id "$sn" >/dev/null 2>&1 || true
   ok "Route table ${NAME_PREFIX}-public-rtb ($rtb): 0.0.0.0/0 to the gateway, for the public subnet only"
 
-  sg=$(ensure_sg public "Public NLB: VerteX and Local UI from the allowed addresses")
+  sg=$(ensure_sg public "Public NLB: VerteX, the registry and Local UI from the allowed addresses")
   # Exactly the allowed addresses on the public ports: add what is missing, remove the rest.
   for c in $ALLOWED; do
     for port in $PORTS; do rule ingress "$sg" tcp "$port" "$c" "public access"; done
@@ -544,9 +544,9 @@ ensure_public_access() {
     if [[ "$port" == 5080 ]]; then targets="Id=${IDS[0]}"; else targets=$(printf 'Id=%s ' "${IDS[@]}"); fi
     tg=$(public_tg_arn "$port")
     if [[ -z "$tg" ]]; then
-      tg=$(aws_q elbv2 create-target-group --name "${NAME_PREFIX}-public-$port" --protocol TCP --port "$port" \
+      tg=$(aws_q elbv2 create-target-group --name "${NAME_PREFIX}-pub-$port" --protocol TCP --port "$port" \
           --vpc-id "$VPC_ID" --target-type instance --health-check-protocol TCP \
-          --tags "Key=Name,Value=${NAME_PREFIX}-public-$port" "Key=$TAG_KEY,Value=$NAME_PREFIX" \
+          --tags "Key=Name,Value=${NAME_PREFIX}-pub-$port" "Key=$TAG_KEY,Value=$NAME_PREFIX" \
           --query 'TargetGroups[0].TargetGroupArn')
     fi
     # Off, as on the internal NLB: the nodes see the NLB's address, which their rules allow.
@@ -565,16 +565,20 @@ ensure_public_access() {
       aws elbv2 create-listener --load-balancer-arn "$PUBLIC_NLB_ARN" --protocol TCP --port "$port" \
         --default-actions "Type=forward,TargetGroupArn=$tg" >/dev/null
     fi
-    ok "TCP $port -> ${NAME_PREFIX}-public-$port ($([[ "$port" == 5080 ]] && echo "node 1" || echo "${#IDS[@]} node(s)"))"
+    ok "TCP $port -> ${NAME_PREFIX}-pub-$port ($([[ "$port" == 5080 ]] && echo "node 1" || echo "${#IDS[@]} node(s)"))"
   done
 
   wait_until "NLB ${NAME_PREFIX}-public-nlb" "NLB ${NAME_PREFIX}-public-nlb active" 900 5 public_nlb_active \
     || die "NLB ${NAME_PREFIX}-public-nlb is '${WAIT_STATE:-unknown}'; see the log."
-  # Wait for what can be healthy now: Local UI once it is up on node 1, VerteX once the cluster
-  # is (the internal NLB is created right after Deploy Cluster).
+  # Wait for what can be healthy now: Local UI once it is up on node 1, VerteX and the registry
+  # once the cluster is (the internal NLB is created right after Deploy Cluster).
   WAIT_PORTS=""
   if [[ " $PORTS " == *" 5080 "* ]]; then WAIT_PORTS+="5080 "; fi
-  if [[ " $PORTS " == *" 443 "* && -n "$(nlb_arn)" ]]; then WAIT_PORTS+="443"; fi
+  if [[ -n "$(nlb_arn)" ]]; then
+    for p in 443 30003; do
+      if [[ " $PORTS " == *" $p "* ]]; then WAIT_PORTS+="$p "; fi
+    done
+  fi
   if [[ -n "$WAIT_PORTS" ]]; then
     wait_until "Nodes behind the public NLB" "Nodes healthy behind the public NLB" 600 10 public_healthy \
       || warn "Not every node is healthy behind the public NLB yet; ./status.sh shows each port."

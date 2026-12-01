@@ -62,7 +62,7 @@ them.
 | `deployments/` | Each deployment's settings, saved by `create-aws-infra.sh` and `deploy.sh` as `<NAME_PREFIX>.env` and removed by `teardown.sh`. Give one to any script with `-c`, for example `./teardown.sh -c deployments/vxp.env`. |
 | `create-aws-infra.sh` | The VPC and its private subnet. Refuses any internet gateway or default route that public access didn't add. |
 | `deploy.sh` | Security groups, the access path and the nodes (`--no-nlb`), then the internal NLB on the VIP. `--public` and `--airgapped` switch public access on and off. |
-| `connect.sh` | Your way in: Local UI, linking the nodes, data drives, the VerteX console, SSH, the Kubernetes API, a kubeconfig. |
+| `connect.sh` | Your way in: Local UI, linking the nodes, data drives, the VerteX console, the internal registry, SSH, the Kubernetes API, a kubeconfig. |
 | `status.sh` | Instances, access path, public access, the NLB and its target health. `--watch` follows it live. |
 | `configure.sh` | Applies `system.env` through the VerteX API. |
 | `teardown.sh` | Deletes everything the scripts built, after a typed confirmation. |
